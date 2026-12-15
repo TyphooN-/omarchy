@@ -16,6 +16,33 @@ Item {
   readonly property string home: Quickshell.env("HOME") || ""
   readonly property string usageDir: (Quickshell.env("XDG_STATE_HOME") || home + "/.local/state") + "/omarchy/agents/usage"
 
+  // The optional router observer is not a usage provider. It may measure
+  // the same work as a transcript, so never admit it to accounts or sync.
+  readonly property var routerStats: providerEnabled("local-router") ? routerObservation(routerFile.record) : null
+  Agent {
+    id: routerFile
+    agentId: "local"
+    path: (Quickshell.env("XDG_STATE_HOME") || root.home + "/.local/state") + "/omarchy/local-router/agents/local.json"
+  }
+
+  Timer {
+    interval: 5000
+    running: root.providerEnabled("local-router")
+    repeat: true
+    onTriggered: routerFile.reload()
+  }
+
+  function routerObservation(record) {
+    if (!record || record.id !== "local" || record.readOnly !== true || (!record.localLive && !record.calendarWeek)) return null
+    return { localLive: record.localLive, calendarWeek: record.calendarWeek }
+  }
+
+  function localTranscript(record) {
+    return !!record && record.hasPromptStats === true && String(record.scope || "device") === "device"
+      && record.localLive === undefined && record.calendarWeek === undefined && record.readOnly !== true
+      && (record.sourceKind === undefined || record.sourceKind === "native-local-transcripts")
+  }
+
   // ------------------------------------------------------------- discovery
 
   property var agentIds: []
@@ -85,8 +112,10 @@ Item {
   // Each record's FileView follows its file on its own; this catches the ones
   // whose watch was lost when an update replaced the file underneath them.
   function reloadRecords() {
-    for (var i = 0; i < agents.length; i++)
-      if (agents[i]) agents[i].reload()
+    for (var i = 0; i < agents.length; i++) {
+      var agent = agents[i]
+      if (agent && typeof agent.reload === "function") agent.reload()
+    }
   }
 
   function rebuildAgents() {
@@ -246,6 +275,7 @@ Item {
     for (var i = 0; i < agents.length; i++) {
       var record = agents[i] ? agents[i].record : null
       if (!record || !record.id) continue
+      if (record.id === "local" && (record.schemaVersion !== 1 || !localTranscript(record))) continue
       var id = String(record.id)
       localIds[id] = true
       if (!providerEnabled(id)) continue
@@ -259,6 +289,7 @@ Item {
     for (var syncedId in syncedProviders) {
       if (localIds[syncedId] || !providerEnabled(syncedId)) continue
       var stats = syncedProviders[syncedId] || {}
+      if (syncedId === "local" && !localTranscript(stats)) continue
       var syncedDisplay = displayProvider({ id: syncedId, name: stats.providerName || syncedId }, day)
       if (providerHasData(syncedDisplay)) result.push(syncedDisplay)
     }
@@ -929,6 +960,7 @@ Item {
       var snapshotProviders = snapshot.providers || {}
       for (var providerId in snapshotProviders) {
         var stats = snapshotProviders[providerId] || {}
+        if (providerId === "local" && !localTranscript(stats)) continue
         var acc = providerAcc(String(providerId))
         acc.devices[device] = true
         if (stats.providerName && acc.providerName === "") acc.providerName = String(stats.providerName)
@@ -1032,6 +1064,7 @@ Item {
     for (var i = 0; i < agents.length; i++) {
       var record = agents[i] ? agents[i].record : null
       if (!record || !record.id) continue
+      if (record.id === "local" && (record.schemaVersion !== 1 || !localTranscript(record))) continue
       if (!providerEnabled(String(record.id))) continue
       providerMap[String(record.id)] = providerSnapshot(record)
     }
@@ -1046,7 +1079,9 @@ Item {
   function syncedStatsFor(providerId) {
     var rev = syncRevision
     if (!syncConfigured() || !aggregateData || !aggregateData.providers) return null
-    return aggregateData.providers[providerId] || null
+    var stats = aggregateData.providers[providerId]
+    if (providerId === "local" && !localTranscript(stats)) return null
+    return stats || null
   }
 
   // ---------------------------------------------------------------- format
