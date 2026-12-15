@@ -194,6 +194,17 @@ assertDeepEqual(
 )
 
 const defaultItems = menu.parseMenuJsonc(defaultMenuJsonc)
+const defaultBrowserItems = defaultItems.filter(item => item.parent === 'setup.default.browser')
+const libreWolf = defaultBrowserItems.find(item => item.id === 'setup.default.browser.librewolf')
+assert(!!libreWolf, 'default-browser menu includes LibreWolf')
+assertEqual(libreWolf.label, 'LibreWolf', 'LibreWolf uses its application name in the menu')
+assertEqual(libreWolf.action, 'omarchy-default-browser librewolf', 'LibreWolf menu selects the supported browser command')
+assertEqual(libreWolf.checked, '[[ "$(omarchy-default-browser)" == "librewolf" ]]', 'LibreWolf menu reads the canonical default selection')
+assertDeepEqual(
+  defaultBrowserItems.map(item => item.id.split('.').pop()),
+  ['chromium', 'chrome', 'brave', 'brave-origin', 'edge', 'firefox', 'librewolf', 'zen', 'ladybird'],
+  'LibreWolf adds one default-browser choice and preserves the existing choices'
+)
 const defaultById = Object.fromEntries(defaultItems.map(item => [item.id, item]))
 
 // Needs the real menu: app rows sort after all menu items, and only at that

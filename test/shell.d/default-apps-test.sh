@@ -49,6 +49,7 @@ cat >"$mock_bin/xdg-settings" <<'SH'
 case $1 in
 get) [[ -f $OMARCHY_TEST_BROWSER_FILE ]] && cat "$OMARCHY_TEST_BROWSER_FILE" ;;
 set)
+  [[ ${OMARCHY_TEST_BROWSER_SET_FAIL:-false} == true ]] && exit 1
   printf '%s\n' "$3" >"$OMARCHY_TEST_BROWSER_FILE"
   # xdg-settings only answers an entry that is installed, so leave one behind
   # for omarchy-cmd-default-browser to find.
@@ -73,6 +74,7 @@ omarchy-pkg-add|omarchy-pkg-aur-add)
   case $package in
   chromium) command=chromium ;;
   firefox) command=firefox ;;
+  librewolf-bin) command=librewolf ;;
   zen-browser-bin) command=zen-browser ;;
   cursor-bin) command=cursor ;;
   sublime-text-4) command=subl ;;
@@ -91,6 +93,7 @@ omarchy-install-browser)
   brave-origin) command=brave-origin ;;
   edge) command=microsoft-edge-stable ;;
   firefox) command=firefox ;;
+  librewolf) command=librewolf ;;
   zen) command=zen-browser ;;
   ladybird) command=ladybird ;;
   esac
@@ -183,6 +186,7 @@ browser_cases=(
   'brave-origin brave-origin browser:brave-origin'
   'edge microsoft-edge-stable browser:edge'
   'firefox firefox browser:firefox'
+  'librewolf librewolf browser:librewolf'
   'zen zen-browser browser:zen'
   'ladybird ladybird browser:ladybird'
 )
@@ -278,6 +282,23 @@ pass "Firefox browser installer restores the complete Omarchy setup"
 
 : >"$install_log"
 : >"$setup_log"
+librewolf_profile="$test_home/.librewolf/existing.default/user.js"
+mkdir -p "${librewolf_profile%/*}"
+printf '%s\n' 'user_pref("privacy.resistFingerprinting", true);' >"$librewolf_profile"
+cp "$librewolf_profile" "$test_tmp/librewolf-profile-before"
+rm -f "$installed_dir/librewolf"
+if ! OMARCHY_TEST_REAL_BROWSER_INSTALL=true omarchy-default-browser --install librewolf >"$test_tmp/librewolf-install" 2>&1; then
+  fail "LibreWolf browser installer succeeds" "$(<"$test_tmp/librewolf-install")"
+fi
+[[ $(<"$install_log") == "pkg:librewolf-bin" ]] || fail "LibreWolf browser installer installs its package"
+[[ $(<"$browser_file") == "librewolf.desktop" ]] || fail "LibreWolf uses its installed desktop ID"
+[[ $(omarchy-default-browser) == "librewolf" ]] || fail "LibreWolf is reported with its canonical selection name"
+[[ ! -s $setup_log ]] || fail "LibreWolf keeps its own browser policies and setup"
+cmp -s "$librewolf_profile" "$test_tmp/librewolf-profile-before" || fail "LibreWolf preserves existing profile configuration"
+pass "LibreWolf browser installer selects the browser without replacing privacy configuration"
+
+: >"$install_log"
+: >"$setup_log"
 rm -f "$installed_dir/zen-browser"
 OMARCHY_TEST_REAL_BROWSER_INSTALL=true omarchy-default-browser --install zen >/dev/null
 [[ $(<"$install_log") == "pkg:zen-browser-bin" ]] || fail "Zen browser installer installs the package"
@@ -290,6 +311,30 @@ grep -Fxq "sudo:install -m 644 -o root -g root -T $ROOT/default/firefox/policies
   fail "Zen browser installer copies policies.json without following a destination symlink"
 [[ -e $installed_dir/zen-browser ]] || fail "Zen browser installer marks zen-browser installed"
 pass "Zen browser installer restores the complete Omarchy setup"
+
+omarchy-default-browser zen
+rm -f "$installed_dir/librewolf"
+if OMARCHY_TEST_REAL_BROWSER_INSTALL=true OMARCHY_TEST_INSTALL_FAIL=true \
+  omarchy-default-browser --install librewolf >"$test_tmp/librewolf-package-failure" 2>&1; then
+  fail "failed LibreWolf package installation returns an error"
+fi
+[[ $(omarchy-default-browser) == "zen" ]] || fail "failed LibreWolf installation preserves the current default"
+[[ ! -e $installed_dir/librewolf ]] || fail "failed LibreWolf installation does not mark it installed"
+pass "failed LibreWolf package installation preserves the current default"
+
+: >"$installed_dir/librewolf"
+if OMARCHY_TEST_BROWSER_SET_FAIL=true omarchy-default-browser librewolf >"$test_tmp/librewolf-default-failure" 2>&1; then
+  fail "failed LibreWolf default selection returns an error"
+fi
+[[ $(omarchy-default-browser) == "zen" ]] || fail "failed LibreWolf default selection preserves the current default"
+pass "failed LibreWolf default selection propagates the failure"
+
+OMARCHY_TEST_BROWSER_EXTENSIONS_STALE=true omarchy-default-browser librewolf
+if grep -q "omarchy-install-browser-extensions:librewolf" "$setup_log"; then
+  fail "LibreWolf skips Chromium extensions"
+fi
+[[ $(BROWSER=firefox omarchy-default-browser) == "librewolf" ]] || fail "LibreWolf default query ignores stale BROWSER environment"
+pass "LibreWolf default query uses the XDG setting rather than stale BROWSER"
 
 omarchy-default-browser zen
 rm -f "$installed_dir/chromium"
