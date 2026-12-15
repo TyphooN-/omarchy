@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # omarchy:summary=Install a supported browser
-# omarchy:args=<chromium|chrome|brave|brave-origin|edge|firefox|zen|ladybird>
+# omarchy:args=<chromium|chrome|brave|brave-origin|edge|firefox|librewolf|zen|ladybird>
 # omarchy:examples=omarchy install browser chromium | omarchy install browser firefox
 
 set -e
@@ -117,6 +117,13 @@ firefox)
   omarchy-lifecycle-dispatch post-install firefox
   announce_browser_installed "Firefox"
   ;;
+librewolf)
+  echo "Installing LibreWolf..."
+  omarchy-pkg-add librewolf || exit 1
+
+  # Preserve LibreWolf's own privacy defaults instead of copying Firefox policies.
+  announce_browser_installed "LibreWolf"
+  ;;
 zen)
   echo "Installing Zen..."
   install_browser_package zen-browser-bin
@@ -134,7 +141,7 @@ ladybird)
   announce_browser_installed "Ladybird"
   ;;
 *)
-  echo "Usage: omarchy-install-browser <chromium|chrome|brave|brave-origin|edge|firefox|zen|ladybird>"
+  echo "Usage: omarchy-install-browser <chromium|chrome|brave|brave-origin|edge|firefox|librewolf|zen|ladybird>"
   exit 1
   ;;
 esac
