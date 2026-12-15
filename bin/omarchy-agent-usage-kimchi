@@ -47,6 +47,7 @@ from collectors import (  # noqa: E402
   stamp,
   trusted_endpoint,
 )
+from local_routes import KIMCHI_PROVIDER_PREFIX, KIMCHI_PROVIDERS, TRANSCRIPT_ROUTE_MATCH, folded_pi_pattern, kimchi_provider  # noqa: E402
 
 AGENT_ID = "kimchi"
 AGENT_NAME = "Kimchi"
@@ -98,11 +99,9 @@ def parse_time(value):
 # its setup commands write into opencode and other agents and a pi or omp
 # models.json names it by. `--provider` runs a session on any other pi
 # provider (OpenRouter, a custom one in harness/models.json), which that
-# provider bills: the openrouter collector reads these sessions for its own,
-# and a custom provider's count nowhere.
+# provider bills: the openrouter collector reads these sessions for its own.
 def kimchi_route(provider, model, entry):
-  name = provider.lower()
-  return name in ("kimchi", "kimchi-dev", "kimchi-experimental") or name.startswith("kimchi-dev/")
+  return kimchi_provider(provider)
 
 
 # Kimchi's harness also wrote replies naming no provider, which only it can
@@ -119,7 +118,8 @@ def unnamed(provider, model, entry):
 # the stats and whether every source was read.
 def local_stats(sessions_root, reuse=True):
   stats = Stats()
-  pi_rows, pi_complete = scan_pi_sessions(r'"provider"\s*:\s*"kimchi', kimchi_route, [*pi_session_roots(), sessions_root])
+  pi_rows, pi_complete = scan_pi_sessions(folded_pi_pattern(KIMCHI_PROVIDERS, KIMCHI_PROVIDER_PREFIX), kimchi_route,
+                                         [*pi_session_roots(), sessions_root])
   harness_rows, harness_complete = scan_pi_sessions(r'"usage"', unnamed, [sessions_root])
   # Every id starting kimchi gets past the database's prefilter; the accept
   # keeps Kimchi's own.
@@ -383,7 +383,8 @@ def main():
   sessions_root = kimchi_sessions_root()
   sources = [sessions_root, *pi_session_roots(), opencode_db(), *routed_sources()]
   max_age = scan_max_age(args.force, args.limits_only)
-  stats = cached_scan(AGENT_ID, sources, max_age, lambda: local_stats(sessions_root, reuse=max_age > 0), match=routed_match())
+  stats = cached_scan(AGENT_ID, sources, max_age, lambda: local_stats(sessions_root, reuse=max_age > 0),
+                      match={**routed_match(), **TRANSCRIPT_ROUTE_MATCH})
   billing = collect_billing(args.force)
   signed_in = billing.pop("signedIn")
   # Sessions on disk with no key to ask the gateway with: Kimchi is in use

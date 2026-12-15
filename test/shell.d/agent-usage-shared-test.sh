@@ -235,7 +235,10 @@ forced = collectors.cached_scan("demo", ["a"], 0, scan)
 check("a scan is reused within its window and rebuilt at zero", (first["totalPrompts"], again["totalPrompts"], forced["totalPrompts"]) == (1, 1, 2))
 cache_file, _ = collectors.scan_cache_paths("demo", ["a"])
 cached = json.loads(cache_file.read_text())
-check("the scan cache records its day", cached["scanDate"] == today and cached["schemaVersion"] == 2)
+check("the scan cache records its day", cached["scanDate"] == today)
+for version in (2, 3, 4, 5):
+  cache_file.write_text(json.dumps({**cached, "schemaVersion": version}))
+  check("a scan predating cross-provider deduplication is a miss", collectors.read_cached_scan(cache_file, 900) is None)
 cached["scanDate"] = "2000-01-01"
 cache_file.write_text(json.dumps(cached))
 check("a scan from another day is a miss", collectors.cached_scan("demo", ["a"], 900, scan)["totalPrompts"] == 3)
@@ -724,7 +727,10 @@ signal.alarm(0)
 check("a parentSession naming a FIFO is never opened", piped_rows is not None and [row.input_tokens for row in piped_rows] == [5])
 
 harness = work / "harness" / "sessions"
-write_session(harness / "h.jsonl", [reply("demo", 300, "h1"), reply("demo", 100, "m1")])
+# A separate harness is not a pi or omp tree: Codex never reads it.
+own_reply = reply("demo", 300, "h1")
+own_reply["message"]["api"] = "openai-codex-responses"
+write_session(harness / "h.jsonl", [own_reply, reply("demo", 100, "m1")])
 own_rows, own_complete = collectors.scan_pi_sessions(r'"provider"\s*:\s*"demo"', lambda provider, model, entry: True, roots=[harness])
 check("a collector can read a pi-format tree of its own instead", own_complete and sorted(row.input_tokens for row in own_rows) == [100, 300])
 (work / "alias").symlink_to(harness)
@@ -735,6 +741,69 @@ check(
   json.dumps([row._asdict() for row in both_rows]),
 )
 check("canonical roots drop an alias and a root inside another", collectors.canonical_roots([harness, work / "alias", harness / "inner", work / "harness"]) == [(work / "harness").resolve()])
+
+# An existing non-directory is a scan failure, not a reason to discard the
+# other root's replies. A missing optional root, by contrast, is harmless.
+bad_root = work / "not-a-session-directory"
+bad_root.touch()
+for roots in ([bad_root, harness], [harness, bad_root], [bad_root], [harness, work / "missing"]):
+  rows, complete = collectors.scan_pi_sessions(r'"provider"\s*:\s*"demo"', lambda *_: True, roots)
+  check("an invalid root marks the scan incomplete without losing readable rows",
+        complete == (bad_root not in roots) and sorted(row.input_tokens for row in rows) == ([100, 300] if harness in roots else []),
+        repr((roots, complete, [row.input_tokens for row in rows])))
+
+# A harness can resume a Pi reply under another entry id. The response id
+# still names the same work. A new reply in that harness stays its own.
+copied = reply("bridge", 91, "original")
+copied["message"].update(api="openai-codex-responses", responseId="resumed", timestamp=inner_stamp)
+question = {"type": "message", "id": "bridge-ask", "timestamp": stamp, "message": {"role": "user"}}
+new = reply("bridge", 17, "new")
+new["message"]["api"] = "openai-codex-responses"
+write_session(sessions / "bridge.jsonl", [question, copied])
+write_session(harness / "bridge.jsonl", [question, {**copied, "id": "copy"}, {**question, "id": "new-ask"}, new])
+for roots in ([harness, sessions], [sessions, harness]):
+  rows, complete = collectors.scan_pi_sessions(r'"provider"\s*:\s*"bridge"', lambda *_: True, roots)
+  check("a resumed Codex response and its prompt stay with Codex in either root order",
+        complete and [(r.input_tokens, r.prompts) for r in rows] == [(17, 1)], repr(rows))
+
+# A copied entry keeps its id and time even if the harness renames the route.
+signed_in = reply("openai-codex", 99, "signed-in")
+write_session(sessions / "signed-in.jsonl", [signed_in])
+write_session(harness / "renamed.jsonl", [reply("bridge", 99, "signed-in")])
+rows, complete = collectors.scan_pi_sessions(r'"provider"\s*:\s*"bridge"', lambda provider, *_: provider == "bridge", [sessions, harness])
+check("a Codex entry copied under a harness alias still counts only at sign-in",
+      complete and [r.input_tokens for r in rows] == [17], repr(rows))
+
+# The harness may itself be a Pi root. The sign-in original and the renamed
+# copy are then both inside Pi, in files selected by different providers.
+from local_routes import KIMCHI_PROVIDERS, KIMCHI_PROVIDER_PREFIX, folded_pi_pattern, kimchi_provider  # noqa: E402
+
+write_session(harness / "alias-only.jsonl", [reply("KIMCHI-DEV/bridge", 99, "signed-in"), reply("KIMCHI-DEV/bridge", 11, "distinct")])
+os.environ["PI_CODING_AGENT_SESSION_DIR"] = str(work / "alias")
+try:
+  signins, ok = collectors.scan_pi_sessions(collectors.PI_CODEX_PATTERN, collectors.pi_codex_reply, codex=True)
+  for roots in (None, [*collectors.pi_session_roots(), harness]):
+    plan, complete = collectors.scan_pi_sessions(folded_pi_pattern(KIMCHI_PROVIDERS, KIMCHI_PROVIDER_PREFIX),
+                                                 lambda p, *_: kimchi_provider(p), roots)
+    check("overlapping Pi and harness roots preserve only distinct plan replies",
+          ok and complete and [r.input_tokens for r in signins if r.provider == "openai-codex"] == [99]
+          and [r.input_tokens for r in plan] == [11], repr((signins, plan)))
+finally:
+  os.environ["PI_CODING_AGENT_SESSION_DIR"] = str(alone)
+
+# Preserve the entry identity across a provider rename even when both writers
+# also emit response ids. Different providers can reuse a response id.
+renamed = reply("KIMCHI-DEV/bridge", 99, "signed-in")
+distinct = reply("KIMCHI-DEV/bridge", 11, "unrelated")
+for item in (signed_in, renamed, distinct):
+  item["message"].update(responseId="shared", timestamp=inner_stamp)
+write_session(sessions / "signed-in.jsonl", [signed_in])
+write_session(harness / "alias-only.jsonl", [renamed, distinct])
+for roots in ([harness, sessions], [sessions, harness]):
+  plan, complete = collectors.scan_pi_sessions(folded_pi_pattern(KIMCHI_PROVIDERS, KIMCHI_PROVIDER_PREFIX),
+                                               lambda p, *_: kimchi_provider(p), roots)
+  check("a provider-specific response id does not hide a copied entry or an unrelated reply",
+        complete and [(r.input_tokens, r.prompts) for r in plan] == [(11, 1)], repr(plan))
 
 # A scan that couldn't read every session says so, and cached_scan above keeps
 # such a scan out of the cache.
@@ -791,10 +860,21 @@ conn.executemany("INSERT INTO message VALUES (?, ?, ?, ?, ?)", [
   ("msg_zero", "ses_v1", now_ms, now_ms, v1("demo", {"input": 8000}, created=0)),
   ("msg_lookalike", "ses_v1", now_ms, now_ms, v1("demo-proxy", {"input": 9000})),
   ("msg_other", "ses_v1", now_ms, now_ms, v1("other", {"input": 9000})),
+  ("msg_model", "ses_move", now_ms, now_ms, v1("google", {"input": 43}).replace("v1-model", "gemini-pro")),
+  ("msg_provider", "ses_move", now_ms, now_ms, v1("openai", {"input": 47})),
+  ("msg_damaged", "ses_move", now_ms, now_ms, v1("openai", {"input": 53})),
+  ("msg_typed", "ses_typed", now_ms, now_ms, v1("openai", {"input": 59})),
 ])
 conn.executemany("INSERT INTO session_message VALUES (?, ?, ?, ?, ?)", [
   ("msg_compact", "ses_v2", "compaction", now_ms, v2("demo", {"input": 30})),
   ("msg_both", "ses_v1", "assistant", now_ms, v2("demo", {"input": 40})),
+  ("msg_model", "ses_move", "assistant", now_ms, v2("google", {"input": 43}).replace("v2-model", "antigravity-gemini-pro")),
+  ("msg_provider", "ses_move", "assistant", now_ms, v2("google", {"input": 47})),
+  ("msg_damaged", "ses_move", "assistant", now_ms, v2("google", {"input": False})),
+  ("ask_typed", "ses_typed", "user", now_ms - 1, "{}"),
+  ("msg_typed", "ses_typed", "assistant", now_ms, v2("google", {"input": False})),
+  ("ask_failed", "ses_failed", "user", now_ms - 1, "{}"),
+  ("msg_failed", "ses_failed", "assistant", now_ms, v2("google", {})),
   ("msg_copy", "ses_fork", "assistant", fork_ms - 5_000, v2("demo", {"input": 7000})),
   ("msg_forked", "ses_fork", "assistant", now_ms, v2("demo", {"input": 50})),
   ("msg_bad", "ses_v2", "assistant", now_ms, '{"model":{"providerID":"demo"'),
@@ -810,6 +890,27 @@ check(
   json.dumps([row._asdict() for row in rows]),
 )
 check("the V2 store is read first", next(row for row in rows if row.input_tokens == 40).model == "v2-model")
+
+# The two versions of a migrated reply can select different owners, even
+# when only the model changed. A broken V2 row must not hide a valid V1.
+from local_routes import LocalClassifier, antigravity_row  # noqa: E402
+
+classifier = LocalClassifier()
+owners = []
+typed_owners = []
+for providers, accepts in [
+  (["google"], lambda p, m, _: antigravity_row(p, m)),
+  (None, lambda p, m, _: classifier.accepts_other_opencode(p, m)),
+  (['openai"'], lambda p, *_: p == "openai"),
+]:
+  moved_rows, complete = collectors.scan_opencode(providers, accepts)
+  owners.append((complete, sorted((r.input_tokens, r.prompts) for r in moved_rows if r.session == "opencode:ses_move")))
+  typed_owners.append(sorted((r.session, r.input_tokens, r.prompts) for r in moved_rows if r.session in ("opencode:ses_typed", "opencode:ses_failed")))
+check("valid V2 replies take precedence before provider and model selection",
+      owners == [(True, [(43, 1)]), (True, [(47, 1)]), (True, [(53, 1)])], repr(owners))
+check("a prompt-only V2 reply cannot erase valid V1 spending or book its prompt twice",
+      typed_owners == [[], [("opencode:ses_failed", 0, 1)], [("opencode:ses_typed", 59, 1)]], repr(typed_owners))
+
 check("opencode rows count toward their session", {row.session for row in rows} == {"opencode:ses_v1", "opencode:ses_v2", "opencode:ses_fork"})
 check("a closing quote keeps a look-alike provider out of the prefilter", collectors.scan_opencode(['demo"'], lambda *_: True)[0] == collectors.scan_opencode(["demo"], accept_demo)[0])
 

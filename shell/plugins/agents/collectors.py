@@ -62,7 +62,7 @@ PROBE_MIN_INTERVAL_SECONDS = 15
 
 # The scan cache's envelope. A file of another version, or another shape, is
 # a miss: rescanned and rewritten, never a crash or a garbage record.
-SCAN_CACHE_VERSION = 2
+SCAN_CACHE_VERSION = 6  # Prefer spend over prompt-only copies and reserve sign-in entry ids.
 # How many days, today last, a record's spend covers.
 SPEND_DAYS = 30
 STATS_KEYS = ("todayPrompts", "todayTotalTokens", "recentDays", "activeDates", "modelUsage")
@@ -257,6 +257,21 @@ def data_home() -> Path:
 
 def config_home() -> Path:
   return Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
+
+
+def optional_settings(path: Path) -> dict[str, Any]:
+  """Absent settings mean defaults. Broken settings must not change ownership."""
+  try:
+    if not stat.S_ISREG(path.stat().st_mode):
+      raise ValueError("expected a settings file")
+    data = json.loads(path.read_text(encoding="utf-8"))
+  except FileNotFoundError:
+    if path.is_symlink():
+      raise
+    return {}
+  if not isinstance(data, dict):
+    raise ValueError("expected a settings object")
+  return data
 
 
 def read_json(path: Path) -> dict[str, Any]:
@@ -593,6 +608,54 @@ def read_cached_scan(cache_file: Path, max_age: float, match: dict[str, Any] | N
   return stats
 
 
+def _transcript_stamp(agent_id: str, sources: list[Any]) -> str:
+  """A copied Pi reply or a migrated OpenCode row can change owners without
+  changing any source path. Independently warm readers must notice it too.
+  Keep only a digest of file metadata, not paths or transcript contents.
+  """
+  db = opencode_db()
+  if db not in sources and agent_id != "pi-other":
+    return ""
+  roots = pi_session_roots() if sources != [db] else []
+  harness = kimchi_sessions_root()
+  if harness in sources:
+    roots.append(harness)
+  return transcript_stamp(db if db in sources else None, roots)
+
+
+def transcript_stamp(db: Path | None, roots: list[Path]) -> str:
+  """Compare the same stores at cache lookup and across a group refresh."""
+  digest = hashlib.sha256()
+
+  def add(path: Path, *, wal: bool = False) -> None:
+    info = path.stat()
+    if wal and not info.st_size:  # SQLite can create an empty WAL on open.
+      return
+    digest.update(os.fsencode(path) + b"\0")
+    digest.update(f"{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}:{info.st_ctime_ns}\n".encode())
+
+  def unreadable(error: OSError) -> None:
+    raise error
+
+  if db is not None:
+    for path in (db, Path(str(db.resolve()) + "-wal")):
+      try:
+        add(path, wal=path != db)
+      except FileNotFoundError:
+        pass
+  for root in canonical_roots(roots):
+    try:
+      root.stat()
+    except FileNotFoundError:
+      continue
+    for folder, dirs, names in os.walk(root, onerror=unreadable):
+      dirs.sort()
+      for name in sorted(names):
+        if name.endswith(".jsonl"):
+          add(Path(folder) / name)
+  return digest.hexdigest()
+
+
 def cached_scan(
   agent_id: str,
   sources: Iterable[Any],
@@ -618,27 +681,60 @@ def cached_scan(
   The JSON record is the contract; the cache is not.
   """
   sources = list(sources)
-  match = dict(match or {})
+  cache_match = dict(match or {})
+  peer = os.environ.get("OMARCHY_AGENT_USAGE_MATCH")
+  if peer:
+    try:
+      expected = json.loads(Path(peer).read_text(encoding="utf-8"))
+      if any(cache_match[key] != expected[key] for key in cache_match.keys() & expected.keys()):
+        raise SystemExit(f"{agent_id} routes changed during refresh")
+    except (OSError, ValueError, AttributeError):
+      raise SystemExit("Cannot check Local routes") from None
+
+  def checked_scan():
+    try:
+      stats, complete = scan()
+    except Exception:
+      if peer:
+        raise SystemExit(f"{agent_id} usage scan failed") from None
+      raise
+    if peer and not complete:
+      raise SystemExit(f"{agent_id} usage scan did not complete")
+    # Don't cache a scan under a stale route if it changed mid-read.
+    if os.environ.get("OMARCHY_AGENT_USAGE_ROUTES") and ("codexRoutes" in cache_match or "claudeCodeEndpoint" in cache_match):
+      if any(cache_match[key] != value for key, value in routed_match().items() if key in cache_match):
+        raise SystemExit(f"{agent_id} routes changed during scan")
+    return stats, complete
+
   try:
     cache_file, lock_file = scan_cache_paths(agent_id, sources)
-    cached = read_cached_scan(cache_file, max_age, match)
+    state = _transcript_stamp(agent_id, sources)
+    if state:
+      cache_match["transcriptStamp"] = state
+    cached = read_cached_scan(cache_file, max_age, cache_match)
     if cached is not None:
       return (cached, True) if with_complete else cached
     lock = exclusive_lock(lock_file)
   except Exception as exc:
     warn(f"cache unavailable ({exc}); scanning directly")
-    stats, complete = scan()
+    stats, complete = checked_scan()
     return (stats, complete) if with_complete else stats
 
   with lock:
     # Another run may have scanned while this one waited for the lock.
-    cached = read_cached_scan(cache_file, max_age, match)
+    if state:
+      try:
+        cache_match["transcriptStamp"] = _transcript_stamp(agent_id, sources)
+      except OSError:
+        stats, complete = checked_scan()
+        return (stats, complete) if with_complete else stats
+    cached = read_cached_scan(cache_file, max_age, cache_match)
     if cached is not None:
       return (cached, True) if with_complete else cached
-    stats, complete = scan()
+    stats, complete = checked_scan()
     if complete:
       try:
-        write_json(cache_file, {"schemaVersion": SCAN_CACHE_VERSION, "scanDate": today(), "scannedAtMs": now_ms(), **match, "stats": stats})
+        write_json(cache_file, {"schemaVersion": SCAN_CACHE_VERSION, "scanDate": today(), "scannedAtMs": now_ms(), **cache_match, "stats": stats})
       except Exception as exc:
         warn(f"could not write usage cache ({exc})")
     return (stats, complete) if with_complete else stats
@@ -675,7 +771,7 @@ class UsageRow(NamedTuple):
 Accept = Callable[[str, str, dict], bool]
 
 
-def pi_session_roots() -> list[Path]:
+def pi_session_roots(*, strict: bool = False) -> list[Path]:
   """pi's and omp's session trees, each profile's too.
 
   `--profile=<name>` moves the whole agent tree under
@@ -686,26 +782,60 @@ def pi_session_roots() -> list[Path]:
   settings.json moves its sessions too and is read the same way; a relative
   one resolves against the cwd pi started in, which can't be known here.
   """
+  if os.environ.get("OMARCHY_AGENT_USAGE_PUBLISH") != "1":
+    return _pi_session_roots(strict)
+  try:
+    snapshot = os.environ.get("OMARCHY_AGENT_USAGE_ROUTES")
+    if snapshot:
+      return [Path(root) for root in json.loads(Path(snapshot).read_text(encoding="utf-8"))["piRoots"]]
+    return _pi_session_roots(True)
+  except (OSError, ValueError, RuntimeError):
+    # A collector's ordinary error handler may emit a valid empty record.
+    raise SystemExit("Cannot discover all pi and omp sessions") from None
+
+
+def _pi_session_roots(strict: bool) -> list[Path]:
   agent_dirs: list[Path] = []
   for base in (Path.home() / ".pi", Path.home() / ".omp"):
     agent_dirs.append(base / "agent")
+    profiles = base / "profiles"
     try:
-      # Sorted so the scan order does not depend on directory order.
-      agent_dirs.extend(sorted(child / "agent" for child in (base / "profiles").iterdir() if child.is_dir()))
+      children = sorted(profiles.iterdir())
+    except FileNotFoundError:
+      if strict and profiles.is_symlink():
+        raise
+      continue
     except OSError:
-      # No profiles directory, or it is unreadable: the default root stands.
-      pass
+      if strict:
+        raise
+      continue
+    for child in children:
+      # is_dir() suppresses permission errors as well as missing paths.
+      is_profile = stat.S_ISDIR(child.stat().st_mode) if strict else child.is_dir()
+      if is_profile:
+        agent_dirs.append(child / "agent")
   if os.environ.get("PI_CODING_AGENT_DIR", "").strip():
     agent_dirs.append(Path(os.environ["PI_CODING_AGENT_DIR"].strip()).expanduser())
   roots = [agent_dir / "sessions" for agent_dir in agent_dirs]
   for agent_dir in agent_dirs:
-    configured = read_json(agent_dir / "settings.json").get("sessionDir")
+    settings = (optional_settings if strict else read_json)(agent_dir / "settings.json")
+    configured = settings.get("sessionDir")
+    if strict and configured is not None and not isinstance(configured, str):
+      raise ValueError("invalid sessionDir")
     if isinstance(configured, str) and configured.strip():
       configured_root = Path(configured.strip()).expanduser()
       if configured_root.is_absolute():
         roots.append(configured_root)
   if os.environ.get("PI_CODING_AGENT_SESSION_DIR", "").strip():
     roots.append(Path(os.environ["PI_CODING_AGENT_SESSION_DIR"].strip()).expanduser())
+  if strict:
+    for root in roots:
+      try:
+        if not stat.S_ISDIR(root.stat().st_mode):
+          raise NotADirectoryError(root)
+      except FileNotFoundError:
+        if root.is_symlink():
+          raise
   return canonical_roots(roots)
 
 
@@ -850,8 +980,8 @@ def _pi_row(entry: dict, timestamp: Any, path: str, provider: str, model: str, u
   return _pi_key(entry, timestamp, path), UsageRow(day, path, provider, model, input_tokens, output_tokens, cache_read, cache_write, prompts, cost)
 
 
-def _pi_rows(path: str, lines: list[tuple[int, Any]], accept: Accept) -> Iterator[tuple[int, tuple, UsageRow, tuple, bool]]:
-  """(line number, dedup key, row, prompt keys, whether `accept` takes it)
+def _pi_rows(path: str, lines: list[tuple[int, Any]]) -> Iterator[tuple[int, tuple, tuple, UsageRow, tuple, dict]]:
+  """(line number, dedup key, entry key, row, prompt keys, routing reference)
   for each (line number, entry) of one session file, in order, whoever's,
   the prompt keys naming the typed prompts the row's `prompts` count.
 
@@ -882,19 +1012,14 @@ def _pi_rows(path: str, lines: list[tuple[int, Any]], accept: Accept) -> Iterato
   # or () for one omp refused before sending it.
   failed: tuple | None = None
 
-  def takes(provider: str, model: str, reference: dict) -> bool:
-    try:
-      return bool(accept(provider, model, reference))
-    except Exception:
-      return False
-
-  def unanswered() -> Iterator[tuple[int, tuple, UsageRow, tuple, bool]]:
+  def unanswered() -> Iterator[tuple[int, tuple, tuple, UsageRow, tuple, dict]]:
     for line_number, key, day, before in asked:
       target = before if failed is None else failed
       if day is None or not target:
         continue
       provider, model, reference = target
-      yield line_number, ("asked", *key), UsageRow(day, path, provider, model, 0, 0, 0, 0, 1), (key,), takes(provider, model, reference)
+      prompt_key = ("asked", *key)
+      yield line_number, prompt_key, prompt_key, UsageRow(day, path, provider, model, 0, 0, 0, 0, 1), (key,), reference
 
   for line_number, entry, line in parsed:
     try:
@@ -939,8 +1064,13 @@ def _pi_rows(path: str, lines: list[tuple[int, Any]], accept: Accept) -> Iterato
       continue
     if counted is None:
       continue
-    taken = takes(provider, model, reference)
+
     key, row = counted
+    # Responses are provider-scoped. A renamed copy still shares the outer
+    # entry id and timestamp even when its response key no longer matches.
+    entry_key = key
+    if key[0] == "response" and entry.get("id") and timestamp:
+      entry_key = ("entry", str(entry["id"]), str(timestamp))
     # Prompts typed on the reply's day ride on its row; one typed on another
     # day is a row of its own there, keyed by the reply that answered it.
     days: dict[str, list[tuple]] = {}
@@ -948,13 +1078,20 @@ def _pi_rows(path: str, lines: list[tuple[int, Any]], accept: Accept) -> Iterato
       if day is not None:
         days.setdefault(day, []).append(prompt)
     asks = days.pop(row.day, [])
-    yield line_number, key, row._replace(prompts=row.prompts + len(asks)), tuple(asks), taken
+    yield line_number, key, entry_key, row._replace(prompts=row.prompts + len(asks)), tuple(asks), reference
     for day, asks in sorted(days.items()):
-      yield line_number, ("prompt", day, *key), UsageRow(day, path, provider, model, 0, 0, 0, 0, len(asks)), tuple(asks), taken
+      yield line_number, ("prompt", day, *key), ("prompt", day, *entry_key), UsageRow(day, path, provider, model, 0, 0, 0, 0, len(asks)), tuple(asks), reference
   yield from unanswered()
 
 
-def scan_pi_sessions(pattern: str, accept: Accept, roots: Iterable[Path] | None = None) -> tuple[list[UsageRow], bool]:
+PI_CODEX_PATTERN = r'"provider"\s*:\s*"openai-codex"|"api"\s*:\s*"openai-codex'
+
+
+def pi_codex_reply(provider: str, model: str, entry: dict) -> bool:
+  return provider == "openai-codex" or str(entry.get("api") or "").startswith("openai-codex")
+
+
+def scan_pi_sessions(pattern: str, accept: Accept, roots: Iterable[Path] | None = None, *, codex: bool = False) -> tuple[list[UsageRow], bool]:
   """Every pi/omp reply `accept` takes, each counted once, and whether every
   root was read in full.
 
@@ -969,14 +1106,38 @@ def scan_pi_sessions(pattern: str, accept: Accept, roots: Iterable[Path] | None 
   omp's with another beside them). They are read as canonical_roots() gives
   them, so a message copied between any of them still counts once. A
   collector that passes roots keys its scan cache by those same roots.
+  In pi and omp, only the Codex reader (codex=True) can take a sign-in
+  reply. Reserve its key even for a copy in another harness; a reply
+  written only in that harness is still the harness collector's.
   """
-  roots = [root for root in canonical_roots(pi_session_roots() if roots is None else roots) if root.is_dir()]
+  def result(rows: list[UsageRow], complete: bool) -> tuple[list[UsageRow], bool]:
+    # Standalone readers can show partial stats. An updater must not replace
+    # the previous record, even when a dedicated reader drops the flag.
+    if not complete and os.environ.get("OMARCHY_AGENT_USAGE_PUBLISH") == "1":
+      raise SystemExit("Pi and omp usage scan did not complete")
+    return rows, complete
+
+  pi_roots = pi_session_roots()
+  only_pi = roots is None
+  requested = pi_roots if only_pi else canonical_roots(roots)
+  roots = []
+  complete = True
+  for root in requested:
+    try:
+      if not stat.S_ISDIR(root.stat().st_mode):
+        complete = False
+        continue
+      roots.append(root)
+    except FileNotFoundError:
+      continue
+    except OSError:
+      complete = False
   if not roots:
-    return [], True
+    return result([], complete)
   rg = find_command("rg")
   if not rg:
     warn("rg is missing; pi and omp sessions were not scanned")
-    return [], False
+    return result([], False)
 
   # Usage that names no provider of its own, spent on the session's model,
   # the prompts the replies answer, every reply, since one another provider
@@ -987,8 +1148,7 @@ def scan_pi_sessions(pattern: str, accept: Accept, roots: Iterable[Path] | None 
 
   # (root, path, line) of every counted line, so the rows come back in one
   # order however rg's threads interleave the files.
-  found: list[tuple[int, str, int, tuple, UsageRow, tuple]] = []
-  complete = True
+  found: list[tuple[int, str, int, tuple, tuple, UsageRow, tuple]] = []
   # Each file's lines, folded in order when rg finishes the file.
   pending: dict[str, list[tuple[int, Any]]] = {}
   # Every booking of each typed prompt, whichever provider took it, so one a
@@ -1005,17 +1165,34 @@ def scan_pi_sessions(pattern: str, accept: Accept, roots: Iterable[Path] | None 
       parent = parents.setdefault(parent, pi_parent_session(parent))
     return found
 
+  # Keep sign-in identities even when this collector cannot take the row.
+  # A copy in a harness may arrive first, or under a different entry id.
+  reserved: set[tuple] = set()
+
   def fold(index: int | None, path: str) -> None:
-    # `index` None reads a file for its bookings alone.
+    # `index` None reads a file for its bookings and sign-in keys alone.
     read.add(path)
     depth = len(ancestors(path))
-    for line_number, key, row, asks, taken in _pi_rows(path, sorted(pending.pop(path, []), key=lambda line: line[0]), accept):
+    # Sign-in takes precedence over the named provider only in trees the
+    # Codex collector reads. Other harnesses can also write pi-format files.
+    in_pi = only_pi or any(Path(path).is_relative_to(root) for root in pi_roots)
+    lines = sorted(pending.pop(path, []), key=lambda line: line[0])
+    for line_number, key, entry_key, row, asks, reference in _pi_rows(path, lines):
       for ask in asks:
         # An answer before a prompt no reply answered, the oldest session's
         # first, as a fork copies its parent's.
         bookings.setdefault(ask, []).append((key[0] == "asked", depth, path, line_number, (key, row.provider, row.model)))
-      if taken and index is not None:
-        found.append((index, path, line_number, key, row, asks))
+      if in_pi and not codex and pi_codex_reply(row.provider, row.model, reference):
+        reserved.update((key, entry_key))
+        continue
+      if index is None:
+        continue
+      try:
+        taken = accept(row.provider, row.model, reference)
+      except Exception:
+        continue
+      if taken:
+        found.append((index, path, line_number, key, entry_key, row, asks))
 
   def run_rg(args: list[str], targets: list[bytes]) -> Iterator[bytes]:
     """rg's output lines for `args` over `targets`, a batch of them at a time
@@ -1072,13 +1249,17 @@ def scan_pi_sessions(pattern: str, accept: Accept, roots: Iterable[Path] | None 
     args = ["--files-with-matches", "--null", "--glob", "*.jsonl"] + [arg for pattern in patterns for arg in ("-e", pattern)]
     return [os.fsencode(os.path.realpath(os.fsdecode(name))) for name in b"".join(run_rg(args, targets)).split(b"\0") if name]
 
+  def read_files(index: int | None, files: list[bytes], patterns: list[str]) -> None:
+    for kind, path, line_number, entry in match_events(files, patterns):
+      if kind == "end":
+        fold(index, path)
+      else:
+        pending.setdefault(path, []).append((line_number, entry))
+    for path in list(pending):
+      fold(index, path)
+
   for index, root in enumerate(roots):
-    # Only a file holding this collector's lines can hold its rows, so the
-    # files are picked first: those with a line `pattern` matches, and those
-    # with a model switch `accept` takes, which says whose a summary or an
-    # unanswered prompt there is (omp names the switch's provider/model,
-    # which `pattern` doesn't see). Every other file's prompts and summaries
-    # belong to another collector, and are never parsed here.
+    # A model switch can own a summary or an unanswered prompt too.
     owned = matching_files([os.fsencode(root)], [pattern])
     switched = set(matching_files([os.fsencode(root)], [switch])) - set(owned)
     for _, path, _, entry in match_events(sorted(switched), [switch]):
@@ -1088,13 +1269,15 @@ def scan_pi_sessions(pattern: str, accept: Accept, roots: Iterable[Path] | None 
           owned.append(os.fsencode(path))
       except Exception:
         continue
-    for kind, path, line_number, entry in match_events(sorted(set(owned)), [pattern, context]):
-      if kind == "end":
-        fold(index, path)
-      else:
-        pending.setdefault(path, []).append((line_number, entry))
-    for path in list(pending):
-      fold(index, path)
+    read_files(index, sorted(set(owned)), [pattern, PI_CODEX_PATTERN, context])
+
+  # A resume can rename the provider even when the harness is itself a Pi
+  # root. Look for sign-in originals independently of the provider filter,
+  # but only when this reader has a reply that could be a copy.
+  if not codex and any(key[0] not in ("line", "path") for _, _, _, key, *_ in found):
+    targets = [os.fsencode(root) for root in pi_roots if root.is_dir()]
+    originals = set(matching_files(targets, [PI_CODEX_PATTERN, switch]))
+    read_files(None, sorted(originals.difference(map(os.fsencode, read))), [PI_CODEX_PATTERN, context])
 
   # A prompt's copies live in the forks of the session it was typed in, so
   # the other files of those fork trees holding a prompt this collector
@@ -1127,18 +1310,14 @@ def scan_pi_sessions(pattern: str, accept: Accept, roots: Iterable[Path] | None 
     except OSError:
       # With nowhere to write the ids, every file of the family is read.
       pass
-  for kind, path, line_number, entry in match_events(others, [context]):
-    if kind == "end":
-      fold(None, path)
-    else:
-      pending.setdefault(path, []).append((line_number, entry))
-  for path in list(pending):
-    fold(None, path)
+  read_files(None, others, [context])
   owner = {ask: min(candidates, key=lambda candidate: candidate[:4])[-1] for ask, candidates in bookings.items()}
 
   first: dict[tuple, UsageRow] = {}
   holders: dict[tuple, list[str]] = {}
-  for _, path, _, key, row, asks in sorted(found, key=lambda item: item[:3]):
+  for _, path, _, key, entry_key, row, asks in sorted(found, key=lambda item: item[:3]):
+    if key in reserved or entry_key in reserved:
+      continue
     if key not in first:
       # A typed prompt is its own message, so it counts once by its own key
       # however it was booked: a fork can copy one its parent left
@@ -1162,7 +1341,7 @@ def scan_pi_sessions(pattern: str, accept: Accept, roots: Iterable[Path] | None 
       roots_of_copy = [path for path in paths if not ancestors(path) & set(paths)]
       row = row._replace(session=min(roots_of_copy or paths))
     rows.append(row)
-  return rows, complete
+  return result(rows, complete)
 
 
 # ---------------------------------------------------------------- opencode
@@ -1184,6 +1363,18 @@ def opencode_db() -> Path:
   normal = root / "opencode.db"
   legacy = root / "opencode-v2.db"
   return legacy if not normal.is_file() and legacy.is_file() else normal
+
+
+def opencode_store_present(db: Path) -> bool:
+  """A missing store is normal. An inaccessible one is a failed scan."""
+  try:
+    if not stat.S_ISREG(db.stat().st_mode):
+      raise OSError("not a database file")
+    return True
+  except FileNotFoundError:
+    if db.is_symlink():
+      raise
+    return False
 
 
 def opencode_credential_key(integration: str) -> str:
@@ -1214,10 +1405,7 @@ def opencode_credential_key(integration: str) -> str:
 
 
 def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
-  try:
-    return {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
-  except sqlite3.Error:
-    return set()
+  return {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
 
 
 def _opencode_tokens(value: Any) -> tuple[int, int, int, int]:
@@ -1229,7 +1417,7 @@ def _opencode_tokens(value: Any) -> tuple[int, int, int, int]:
   return token_count(tokens.get("input")), token_count(tokens.get("output")) + token_count(tokens.get("reasoning")), token_count(cache.get("read")), token_count(cache.get("write"))
 
 
-def _opencode_row(session_id: Any, entry: Any, row_type: str, created: Any, accept: Accept, empty: bool = False) -> UsageRow | None:
+def _opencode_row(session_id: Any, entry: Any, row_type: str, created: Any, empty: bool = False) -> UsageRow | None:
   # Shared by both message stores. The original `message` table keeps the
   # provider and model at the top level; the V2 `session_message` table nests
   # them under `model` and keeps the role in its `type` column, with a
@@ -1238,10 +1426,10 @@ def _opencode_row(session_id: Any, entry: Any, row_type: str, created: Any, acce
   if not isinstance(entry, dict) or (entry.get("role") or row_type) not in (("assistant", "compaction", "user") if empty else ("assistant", "compaction")):
     return None
   nested = obj(entry.get("model"))
-  provider = str(entry.get("providerID") or nested.get("providerID") or "")
-  model = str(entry.get("modelID") or nested.get("id") or nested.get("modelID") or "")
-  if not accept(provider, model, entry):
+  provider = entry.get("providerID") or nested.get("providerID")
+  if not isinstance(provider, str) or not provider.strip():
     return None
+  model = str(entry.get("modelID") or nested.get("id") or nested.get("modelID") or "")
   # A user row spent nothing, whatever it claims.
   input_tokens, output_tokens, cache_read, cache_write = _opencode_tokens(entry.get("tokens") if entry.get("role") != "user" else {})
   if not (input_tokens or output_tokens or cache_read or cache_write or empty):
@@ -1257,14 +1445,14 @@ def _opencode_row(session_id: Any, entry: Any, row_type: str, created: Any, acce
   return UsageRow(day, "opencode:" + str(session_id), provider, model, input_tokens, output_tokens, cache_read, cache_write, cost=cost)
 
 
-def scan_opencode(providers: Iterable[str], accept: Accept) -> tuple[list[UsageRow], bool]:
+def scan_opencode(providers: Iterable[str] | None, accept: Accept) -> tuple[list[UsageRow], bool]:
   """Every opencode reply `accept` takes, from both message stores, and
   whether the scan ran to completion.
 
   `providers` are the provider ids the rows may carry, as LIKE prefixes: a
-  row whose JSON names none of them is skipped before any parse. End one
-  with `"` to match the whole id. They only keep other rows out of the
-  parse; `accept` stays the authority for the rows that reach it.
+  row naming none of them is skipped unless it can supersede a legacy row.
+  End one with `"` to match the whole id. `None` keeps every named provider
+  for a fallback collector. Only matching rows are offered to `accept`.
 
   V2's `session_message` is read first, then the original `message` store,
   deduplicated by message id, leaving out the copies a fork makes. Read-only:
@@ -1273,13 +1461,19 @@ def scan_opencode(providers: Iterable[str], accept: Accept) -> tuple[list[UsageR
   cached as the whole story.
   """
   db = opencode_db()
-  if not db.is_file():
-    return [], True
+
+  def incomplete(partial: list[UsageRow]) -> tuple[list[UsageRow], bool]:
+    if os.environ.get("OMARCHY_AGENT_USAGE_PUBLISH") == "1":
+      raise SystemExit("OpenCode usage scan did not complete")
+    return partial, False
+
   try:
+    if not opencode_store_present(db):
+      return [], True
     conn = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)
-  except sqlite3.Error:
-    return [], False
-  patterns = [f'%"providerID"%:%"{provider}%' for provider in providers]
+  except (OSError, sqlite3.Error):
+    return incomplete([])
+  patterns = [f'%"providerID"%:%"{provider}%' for provider in (("",) if providers is None else providers)]
   rows: list[UsageRow] = []
   # The typed prompt each row answers, and where it falls among the steps
   # answering the same one; the first step books the prompt.
@@ -1291,29 +1485,53 @@ def scan_opencode(providers: Iterable[str], accept: Accept) -> tuple[list[UsageR
   # provider took it, by (session, parentID).
   firsts: dict[tuple[str, str], str] = {}
 
-  def take(message_id: Any, session_id: Any, raw: Any, row_type: str, created: Any, since: Any = None, turn: Any = "", empty: bool = False, typed: str | None = None) -> None:
-    # `turn` is the prompt the row answers, None for none, or "" to read it
-    # from the row; `empty` keeps a row that spent nothing, for that prompt,
-    # dated `typed`, the day it was typed (None when that can't be trusted).
+  def decode(session_id, raw, row_type, created, since, empty):
     # One row that still fails must not take the scan down with it.
     try:
       entry = json.loads(raw)
       # A copy a fork made predates the session holding it.
       spent_at = number(obj(obj(entry).get("time")).get("created"))
       if spent_at and spent_at < number(since):
-        return
-      row = _opencode_row(session_id, entry, row_type, created, accept, empty)
+        return None
+      row = _opencode_row(session_id, entry, row_type, created, empty)
+      return (entry, spent_at, row) if row is not None else None
     except Exception:
+      return None
+
+  def legacy_spent(message_id):
+    # Only a V2 prompt without tokens needs this lookup. Check the original
+    # independently of its provider, under the same read transaction.
+    if not {"id", "session_id", "data"} <= legacy:
+      return False
+    for session, raw, since in conn.execute(
+      f"SELECT m.session_id, m.data, {session_created} FROM {legacy_source} WHERE m.id = ?", (message_id,),
+    ):
+      original = decode(session, raw, "", None, since, False)
+      if original and original[0].get("role") == "assistant":
+        return True
+    return False
+
+  def take(message_id: Any, session_id: Any, raw: Any, row_type: str, created: Any, since: Any = None, turn: Any = "", empty: bool = False, typed: str | None = None, selected: bool = True) -> None:
+    # `turn` is the prompt the row answers, None for none, or "" to read it
+    # from the row; `empty` keeps a row that spent nothing, for that prompt,
+    # dated `typed`, the day it was typed (None when that can't be trusted).
+    decoded = decode(session_id, raw, row_type, created, since, empty)
+    if decoded is None or str(message_id) in seen:
       return
-    # A migrated message can sit in both stores under the same id.
-    if row is None or str(message_id) in seen:
-      return
-    seen.add(str(message_id))
+    entry, spent_at, row = decoded
     if empty and not (row.input_tokens or row.output_tokens or row.cache_read or row.cache_write):
       # A failed reply is only its prompt, which counts on its own day.
-      if typed is None:
+      if typed is None or legacy_spent(message_id):
         return
       row = row._replace(day=typed)
+    # Migration may change the model or provider. Every collector must
+    # reserve a valid V2 id, even if another collector owns that reply.
+    seen.add(str(message_id))
+    try:
+      if not selected or not accept(row.provider, row.model, entry):
+        return
+    except Exception:
+      return
     if turn == "":
       # The original store's steps name the user message they answer; a
       # compaction's summary answers the marker opencode adds, no prompt.
@@ -1341,8 +1559,17 @@ def scan_opencode(providers: Iterable[str], accept: Accept) -> tuple[list[UsageR
 
   try:
     conn.execute("PRAGMA query_only = ON")
+    conn.execute("BEGIN")  # Both stores must reflect the same migration state.
     tables = {name for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-    if "session" in tables and {"id", "parent_id"} <= _table_columns(conn, "session"):
+    legacy = _table_columns(conn, "message") if "message" in tables else set()
+    sessions_schema = _table_columns(conn, "session") if "session" in tables else set()
+    legacy_source = "message m"
+    session_created = "NULL"
+    if {"id", "time_created"} <= sessions_schema:
+      # Both legacy reads must exclude copies older than their fork.
+      legacy_source += " LEFT JOIN session s ON s.id = m.session_id"
+      session_created = "s.time_created"
+    if {"id", "parent_id"} <= sessions_schema:
       children = {str(session_id) for (session_id,) in conn.execute("SELECT id FROM session WHERE parent_id IS NOT NULL")}
     columns = _table_columns(conn, "session_message") if "session_message" in tables else set()
     if {"id", "session_id", "type", "data"} <= columns and patterns:
@@ -1375,27 +1602,22 @@ def scan_opencode(providers: Iterable[str], accept: Accept) -> tuple[list[UsageR
         source += " LEFT JOIN session_v2 s ON s.id = m.session_id"
         fork_filter = " AND (s.fork_session_id IS NULL OR m.time_created >= s.time_created)"
       gate = " OR ".join("m.data LIKE ?" for _ in patterns)
-      for message_id, session_id, row_type, time_created, raw in conn.execute(
-        f"SELECT m.id, m.session_id, m.type, {created}, m.data FROM {source}"
-        f" WHERE m.type IN ('assistant', 'compaction') AND ({gate})" + fork_filter,
+      migrated = " OR m.id IN (SELECT id FROM message)" if "id" in legacy else ""
+      for message_id, session_id, row_type, time_created, raw, selected in conn.execute(
+        f"SELECT m.id, m.session_id, m.type, {created}, m.data, ({gate}) AS provider_match FROM {source}"
+        f" WHERE m.type IN ('assistant', 'compaction') AND (provider_match{migrated})" + fork_filter,
         patterns,
       ):
         if row_type == "compaction" or (str(session_id) in asked and str(message_id) not in replies):
           turn = None
         else:
           turn = ("message", str(message_id))
-        take(message_id, session_id, raw, str(row_type or ""), time_created, turn=turn, empty=turn is not None and str(session_id) in asked, typed=replies.get(str(message_id)))
-    columns = _table_columns(conn, "message") if "message" in tables else set()
+        take(message_id, session_id, raw, str(row_type or ""), time_created, turn=turn, empty=turn is not None and str(session_id) in asked,
+             typed=replies.get(str(message_id)), selected=bool(selected))
+    columns = legacy
     if {"session_id", "data"} <= columns and patterns:
       row_id = "m.id" if "id" in columns else "m.rowid"
-      source = "message m"
-      session_created = "NULL"
-      if "session" in tables and {"id", "time_created"} <= _table_columns(conn, "session"):
-        # A fork here is a plain new session holding copies of its source's
-        # messages under new ids, each keeping its original time.created, so
-        # a message older than its session was spent in the source.
-        source += " LEFT JOIN session s ON s.id = m.session_id"
-        session_created = "s.time_created"
+      source = legacy_source
       gate = " OR ".join("m.data LIKE ?" for _ in patterns)
       # This collector's own steps and prompts, read before the first steps
       # they need, which are looked up for their sessions alone.
@@ -1489,10 +1711,10 @@ def scan_opencode(providers: Iterable[str], accept: Accept) -> tuple[list[UsageR
           if step_id is None or key in compacted or step_id in seen:
             continue
           try:
-            row = _opencode_row(session_id, entry, "user", None, accept, empty=True)
+            row = _opencode_row(session_id, entry, "user", None, empty=True)
+            if row is None or not accept(row.provider, row.model, entry):
+              continue
           except Exception:
-            continue
-          if row is None:
             continue
           seen.add(step_id)
           rows.append(row)
@@ -1500,7 +1722,7 @@ def scan_opencode(providers: Iterable[str], accept: Accept) -> tuple[list[UsageR
   except sqlite3.Error:
     # Transient lock, schema migration, corruption: the numbers stop here,
     # incomplete.
-    return answered(), False
+    return incomplete(answered())
   finally:
     conn.close()
   return answered(), True

@@ -29,6 +29,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(os.environ["OMARCHY_PATH"], "shell", "plugins", "agents"))
 from collectors import (  # noqa: E402
   LimitsCache,
+  PI_CODEX_PATTERN,
   Stats,
   account_entry,
   base_record,
@@ -45,6 +46,7 @@ from collectors import (  # noqa: E402
   number,
   obj,
   opencode_db,
+  pi_codex_reply,
   pi_session_roots,
   registered_accounts,
   runtime_env,
@@ -143,16 +145,6 @@ def codex_home():
 STATS = Stats()
 
 
-# pi and omp sessions that ran through openai-codex, by provider or by the
-# Responses API pi drives for it. Their compatible JSONL transcripts carry the
-# provider, model, and token usage on every assistant message.
-PI_PATTERN = r'"provider"\s*:\s*"openai-codex"|"api"\s*:\s*"openai-codex'
-
-
-def pi_billed_here(provider, model, entry):
-  return provider == "openai-codex" or str(entry.get("api") or "").startswith("openai-codex")
-
-
 # A subscription burned entirely through opencode leaves no native session
 # files, but opencode records per-message provider, model, and token usage in
 # its own database. Exact match: opencode provider ids are free-form, and a
@@ -164,7 +156,7 @@ def opencode_billed_here(provider, model, entry):
 def scan_pi_sessions_into_stats():
   # Whether every root was read in full, so a partial scan is never cached
   # as the whole story.
-  rows, complete = scan_pi_sessions(PI_PATTERN, pi_billed_here)
+  rows, complete = scan_pi_sessions(PI_CODEX_PATTERN, pi_codex_reply, codex=True)
   for row in rows:
     STATS.add_row(row, model_name(row.model))
   return complete

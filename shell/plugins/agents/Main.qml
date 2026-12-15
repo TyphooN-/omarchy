@@ -21,6 +21,23 @@ Item {
   property var agentIds: []
   property var agents: []
   property int dataRevision: 0
+  property string usageDay: dateString(new Date())
+
+  // A retained publication may not change at midnight. Invalidate just the
+  // calendar view without starting a collector or waiting for a file event.
+  Timer {
+    interval: 60000
+    running: true
+    repeat: true
+    onTriggered: root.refreshUsageDay()
+  }
+
+  function refreshUsageDay() {
+    var day = dateString(new Date())
+    if (day === usageDay) return
+    usageDay = day
+    scheduleSync()
+  }
 
   Process {
     id: listProcess
@@ -223,6 +240,7 @@ Item {
   property var enabledProviders: {
     var rev = dataRevision
     var syncRev = syncRevision
+    var day = usageDay
     var result = []
     var localIds = {}
     for (var i = 0; i < agents.length; i++) {
@@ -231,7 +249,7 @@ Item {
       var id = String(record.id)
       localIds[id] = true
       if (!providerEnabled(id)) continue
-      var display = displayProvider(record)
+      var display = displayProvider(record, day)
       if (providerHasData(display)) result.push(display)
     }
     // An agent that only ever ran on another machine has no local record, but
@@ -241,7 +259,7 @@ Item {
     for (var syncedId in syncedProviders) {
       if (localIds[syncedId] || !providerEnabled(syncedId)) continue
       var stats = syncedProviders[syncedId] || {}
-      var syncedDisplay = displayProvider({ id: syncedId, name: stats.providerName || syncedId })
+      var syncedDisplay = displayProvider({ id: syncedId, name: stats.providerName || syncedId }, day)
       if (providerHasData(syncedDisplay)) result.push(syncedDisplay)
     }
     return orderedProviders(result)
@@ -487,10 +505,11 @@ Item {
     }
   }
 
-  function displayProvider(record) {
+  function displayProvider(record, day) {
     var stats = syncedStatsFor(String(record.id))
     var synced = !!stats
     var deviceCount = synced ? Number(stats.deviceCount || aggregateData.deviceCount || 0) : 0
+    var daily = dailyStats(stats || record, day || dateString(new Date()))
 
     return {
       providerId: String(record.id),
@@ -514,10 +533,10 @@ Item {
       balance: balanceValue(record.balance),
       spend: spendValue(record.spend),
 
-      todayPrompts: synced ? numberValue(stats.todayPrompts) : numberValue(record.todayPrompts),
-      todaySessions: synced ? numberValue(stats.todaySessions) : numberValue(record.todaySessions),
-      todayTotalTokens: synced ? numberValue(stats.todayTotalTokens) : numberValue(record.todayTotalTokens),
-      todayTokensByModel: synced ? (stats.todayTokensByModel || ({})) : (record.todayTokensByModel || ({})),
+      todayPrompts: numberValue(daily.todayPrompts),
+      todaySessions: numberValue(daily.todaySessions),
+      todayTotalTokens: numberValue(daily.todayTotalTokens),
+      todayTokensByModel: daily.todayTokensByModel || ({}),
       recentDays: synced ? (stats.recentDays || []) : (record.recentDays || []),
       totalPrompts: synced ? numberValue(stats.totalPrompts) : numberValue(record.totalPrompts),
       totalSessions: synced ? numberValue(stats.totalSessions) : numberValue(record.totalSessions),
@@ -777,10 +796,19 @@ Item {
     return y + "-" + m + "-" + d
   }
 
+  function dailyStats(stats, today) {
+    // Collectors end recentDays on their accounting day, even on a zero
+    // day. Neither the file's updatedAt nor a device's sync time dates usage.
+    var days = stats.recentDays
+    var last = Array.isArray(days) ? days[days.length - 1] : null
+    return last && last.date && last.date !== today ? ({}) : stats
+  }
+
   function recentDateStrings() {
     var result = []
+    var now = new Date()
     for (var offset = 6; offset >= 0; offset--) {
-      var date = new Date()
+      var date = new Date(now)
       date.setDate(date.getDate() - offset)
       result.push(dateString(date))
     }
@@ -806,6 +834,7 @@ Item {
 
   function aggregateSnapshots(snapshots) {
     var dates = recentDateStrings()
+    var today = dates[dates.length - 1]
     var devices = {}
     var providers = {}
 
@@ -850,9 +879,11 @@ Item {
         // count prompts, so a missing value reads as true.
         acc.hasPromptStats = acc.hasPromptStats || stats.hasPromptStats !== false
         var additive = String(stats.scope || "device") !== "account"
-        acc.todayPrompts = combineNumber(additive, acc.todayPrompts, stats.todayPrompts)
-        acc.todaySessions = combineNumber(additive, acc.todaySessions, stats.todaySessions)
-        acc.todayTotalTokens = combineNumber(additive, acc.todayTotalTokens, stats.todayTotalTokens)
+        var daily = dailyStats(stats, today)
+        acc.todayPrompts = combineNumber(additive, acc.todayPrompts, daily.todayPrompts)
+        acc.todaySessions = combineNumber(additive, acc.todaySessions, daily.todaySessions)
+        acc.todayTotalTokens = combineNumber(additive, acc.todayTotalTokens, daily.todayTotalTokens)
+        combineObjectNumbers(additive, acc.todayTokensByModel, daily.todayTokensByModel)
         acc.totalPrompts = combineNumber(additive, acc.totalPrompts, stats.totalPrompts)
         acc.totalSessions = combineNumber(additive, acc.totalSessions, stats.totalSessions)
         // Active days overlap between machines, so union the dates rather than
@@ -861,8 +892,6 @@ Item {
         var activeDates = Array.isArray(stats.activeDates) ? stats.activeDates : []
         for (var ad = 0; ad < activeDates.length; ad++) acc.activeDates[String(activeDates[ad])] = true
         acc.activeDays = Math.max(acc.activeDays, numberValue(stats.activeDays))
-        combineObjectNumbers(additive, acc.todayTokensByModel, stats.todayTokensByModel || {})
-
         var recent = Array.isArray(stats.recentDays) ? stats.recentDays : []
         for (var r = 0; r < recent.length; r++) {
           var day = recent[r] || {}
@@ -919,6 +948,7 @@ Item {
   // Snapshots keep the field names older Omarchy versions wrote, so a fleet
   // of machines on mixed versions still merges cleanly in both directions.
   function providerSnapshot(record) {
+    var daily = dailyStats(record, dateString(new Date()))
     return {
       providerId: String(record.id),
       providerName: String(record.name || record.id),
@@ -926,10 +956,10 @@ Item {
       hasLocalStats: record.hasLocalStats !== false,
       hasPromptStats: record.hasPromptStats !== false,
       scope: String(record.scope || "device"),
-      todayPrompts: numberValue(record.todayPrompts),
-      todaySessions: numberValue(record.todaySessions),
-      todayTotalTokens: numberValue(record.todayTotalTokens),
-      todayTokensByModel: cloneValue(record.todayTokensByModel, ({})),
+      todayPrompts: numberValue(daily.todayPrompts),
+      todaySessions: numberValue(daily.todaySessions),
+      todayTotalTokens: numberValue(daily.todayTotalTokens),
+      todayTokensByModel: cloneValue(daily.todayTokensByModel, ({})),
       recentDays: cloneValue(record.recentDays, []),
       totalPrompts: numberValue(record.totalPrompts),
       totalSessions: numberValue(record.totalSessions),

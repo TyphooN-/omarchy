@@ -59,6 +59,7 @@ from collectors import (  # noqa: E402
   scan_opencode,
   scan_pi_sessions,
 )
+from local_routes import ANTIGRAVITY_OPENCODE_PROVIDER_PREFIX, antigravity_row  # noqa: E402
 
 AGENT_ID = "agy"
 # The panel names the subscription, as it does Claude and Grok; Antigravity is
@@ -756,7 +757,7 @@ def pi_billed_here(provider, model, entry):
 # opencode's Antigravity plugin runs under a "google" provider, with model ids
 # it prefixes with antigravity- to keep them apart from Gemini API ones.
 def opencode_billed_here(provider, model, entry):
-  return provider.startswith("google") and model.startswith("antigravity-")
+  return antigravity_row(provider, model)
 
 
 # Each answer pi, omp, OpenClaw, or opencode's Antigravity plugin recorded,
@@ -767,7 +768,7 @@ def harness_rows(problems):
   # OpenClaw's trees are read along with pi's and omp's, so a message copied
   # between any of them is still counted once.
   pi_rows, pi_complete = scan_pi_sessions(r'"provider"\s*:\s*"google-antigravity"', pi_billed_here, session_roots())
-  db_rows, db_complete = scan_opencode(["google"], opencode_billed_here)
+  db_rows, db_complete = scan_opencode([ANTIGRAVITY_OPENCODE_PROVIDER_PREFIX], opencode_billed_here)
   if not pi_complete:
     problems.append("sessions")
   if not db_complete:

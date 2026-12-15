@@ -60,6 +60,7 @@ from collectors import (  # noqa: E402
   warn,
   write_json,
 )
+from local_routes import QWEN_PROVIDERS, TRANSCRIPT_ROUTE_MATCH, fold_provider, folded_pi_pattern  # noqa: E402
 
 AGENT_ID = "qwen"
 AGENT_NAME = "Qwen Code"
@@ -106,16 +107,7 @@ MAX_MODEL_NAME_LEN = 120
 #   `alibaba-token-plan-cn`; pi names it `qwen-token-plan`, `-cn` and
 #   `-individual`.
 # - omp: `qwen-portal`, the Qwen OAuth sign-in Qwen Code also offered.
-PROVIDERS = (
-  "alibaba-coding-plan",
-  "alibaba-coding-plan-cn",
-  "alibaba-token-plan",
-  "alibaba-token-plan-cn",
-  "qwen-token-plan",
-  "qwen-token-plan-cn",
-  "qwen-token-plan-individual",
-  "qwen-portal",
-)
+PROVIDERS = QWEN_PROVIDERS
 
 
 def model_label(raw):
@@ -551,7 +543,7 @@ def harness_rows(owner):
 
 # pi, omp, and opencode name the provider alike.
 def billed_here(provider, model, entry):
-  return provider.lower() in PROVIDERS
+  return fold_provider(provider) in PROVIDERS
 
 
 def scan(reuse=True):
@@ -564,8 +556,7 @@ def scan(reuse=True):
   transcript_rows, transcripts_complete = harness_rows(AGENT_ID)
   for row in transcript_rows:
     stats.add_row(row, row.model)
-  pattern = r'"provider"\s*:\s*"(' + "|".join(PROVIDERS) + r')"'
-  pi_rows, pi_complete = scan_pi_sessions(pattern, billed_here)
+  pi_rows, pi_complete = scan_pi_sessions(folded_pi_pattern(PROVIDERS), billed_here)
   # The closing quote makes the database's prefilter match the whole id.
   db_rows, db_complete = scan_opencode([provider + '"' for provider in PROVIDERS], billed_here)
   routed_rows, routed_complete = scan_routed(AGENT_ID, reuse)
@@ -595,7 +586,7 @@ def main():
   # directory, session root or database never reuses this one's numbers.
   # Where each harness sends its replies decides whose they are, so a scan
   # only answers for the routes it was made under.
-  match = {**harness_match(), **routed_match()}
+  match = {**harness_match(), **routed_match(), **TRANSCRIPT_ROUTE_MATCH}
   # A forced scan reads every Codex rollout again too.
   max_age = scan_max_age(args.force, args.limits_only)
   stats = cached_scan(AGENT_ID, scan_sources(), max_age, lambda: scan(reuse=max_age > 0), match=match)

@@ -1841,6 +1841,7 @@ Panel {
 
   readonly property var summaryPhrases: {
     var rev = usage.dataRevision
+    var dates = usage.recentDateStrings()
     var week = 0
     var today = 0
     var prompts = 0
@@ -1852,9 +1853,11 @@ Panel {
       var p = providers[i]
       var days = p.recentDays || []
       for (var d = 0; d < days.length; d++) {
-        var tokens = Number(days[d].messageCount || 0)
+        var day = days[d]
+        if (dates.indexOf(day.date) < 0) continue
+        var tokens = Number(day.messageCount || 0)
         week += tokens
-        byDay[days[d].date] = (byDay[days[d].date] || 0) + tokens
+        byDay[day.date] = (byDay[day.date] || 0) + tokens
       }
       today += Number(p.todayTotalTokens || 0)
       if (p.hasPromptStats !== false) {
@@ -1899,6 +1902,12 @@ Panel {
   }
 
   onSummaryPhrasesChanged: if (shownPhrase === "" || summaryPhrases.length <= 1) showPhrase()
+
+  // A phrase held while closed can still say "today" after midnight.
+  Connections {
+    target: usage
+    function onUsageDayChanged() { Qt.callLater(root.showPhrase) }
+  }
 
   // The held line was written in the language it was shown in; once a new
   // language's strings arrive and the phrases rebuild, show it again.
@@ -2025,6 +2034,7 @@ Panel {
       addReauth = false
     }
     resetKeys()
+    usage.refreshUsageDay()
     if (usage.enabledProviders.length === 0 && !checkProcess.running) checkProcess.running = true
     nowMs = Date.now()
     if (panelFlick) panelFlick.contentY = 0

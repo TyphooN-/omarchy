@@ -42,6 +42,47 @@ assertEqual(subscribed({ ...historyOnly, tierLabel: 'X Premium+' }), true, 'a pl
 assertEqual(subscribed({ ...historyOnly, limits: [{ label: 'Weekly', percent: 0.04 }] }), true, 'kept limits earn a section')
 assertEqual(subscribed({ ...historyOnly, spend: { amount: 1.25, days: [] } }), true, 'spend alone earns a section')
 
+// A failed transcript refresh leaves an older, still useful record on disk.
+// Use the same record across midnight: its dated history stays, but the
+// display, sync snapshot and sync merge must not carry yesterday into today.
+let wallTime = new Date(2026, 0, 7, 23, 59)
+class FixtureDate extends Date {
+  constructor(...args) { super(...(args.length ? args : [wallTime])) }
+  static now() { return wallTime.getTime() }
+}
+const usageFunctions = mainSource.match(/^  function [^\n]*\{(?:[^\n]*\}$|\n[^]*?^  \})/gm).join('\n')
+const usageCalendar = new Function('Date', 'root', 'syncRevision', 'aggregateData', usageFunctions +
+  '\nreturn {displayProvider, providerSnapshot, aggregateSnapshots}')(FixtureDate, { syncEnabled: false }, 0, null)
+for (const id of ['opencode-other', 'pi-other', 'local']) {
+  const recorded = {
+    id, ready: true, todayTotalTokens: 114, todayPrompts: 2, todaySessions: 1,
+    updatedAt: new Date(2026, 0, 8, 0, 1).toISOString(),
+    todayTokensByModel: { fixture: 114 }, totalPrompts: 2, totalSessions: 1, activeDays: 1,
+    recentDays: Array.from({ length: 7 }, (_, i) => ({date: '2026-01-0' + (i + 1), messageCount: i === 6 ? 114 : 0})),
+    modelUsage: { fixture: { inputTokens: 114 } }
+  }
+  wallTime = new Date(2026, 0, 7, 23, 59)
+  const sameDay = usageCalendar.displayProvider(recorded)
+  assertEqual(sameDay.todayTotalTokens, 114, id + ' shows the publication on its accounting day')
+  const exported = usageCalendar.providerSnapshot(recorded)
+  const snapshot = {deviceId: 'fixture', updatedAt: recorded.updatedAt, providers: { [id]: exported }}
+  assertEqual(exported.todayTotalTokens, 114, id + ' exports current-day usage')
+  assertEqual(usageCalendar.aggregateSnapshots([snapshot]).providers[id].todayTotalTokens, 114,
+    id + ' merges current-day usage')
+  wallTime = new Date(2026, 0, 8, 0, 1)
+  for (const [surface, data] of [
+    ['display', usageCalendar.displayProvider(recorded)],
+    ['outgoing snapshot', usageCalendar.providerSnapshot(recorded)],
+    ['synced view', usageCalendar.aggregateSnapshots([snapshot]).providers[id]]
+  ]) {
+    assertDeepEqual([data.todayTotalTokens, data.todayPrompts, data.todaySessions, data.todayTokensByModel],
+      [0, 0, 0, {}], id + ' ' + surface + ' does not relabel retained usage after midnight')
+    assert(data.recentDays.some(day => day.date === '2026-01-07' && day.messageCount === 114),
+      id + ' ' + surface + ' keeps the dated usage')
+    assertEqual(data.modelUsage.fixture.inputTokens, 114, id + ' ' + surface + ' keeps cumulative usage')
+  }
+}
+
 // A reworded collector line would silently fall back to English, so every
 // fixed help line the collectors cache must still be one the panel maps.
 for (const name of ['claude', 'codex', 'grok', 'fireworks']) {
