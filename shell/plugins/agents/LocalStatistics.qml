@@ -10,7 +10,7 @@ Text {
   readonly property string statusText: formatStatus()
   text: statusText
   textFormat: Text.PlainText
-  wrapMode: Text.WrapAnywhere
+  wrapMode: Text.Wrap
   color: Color.foreground
   font.family: Style.font.family
   font.pixelSize: Style.font.caption
@@ -76,7 +76,7 @@ Text {
             lines.push(task.join(" · "))
             lines.push("Sampled " + model.rateWindowSec + "s · current slot/tasks (wall-clock)")
           }
-          if (averages.length) lines.push("Engine averages (not current-task) · " + averages.join(" · "))
+          if (averages.length) lines.push("Engine averages (not current-task)", averages.join(" · "))
           else if (!task.length) lines.push("Waiting for stable current-task samples")
         }
         lines.push("Context/cache sequence " + valueText(model.contextUsed) + "/" + valueText(model.contextCapacity)

@@ -183,6 +183,8 @@ ShellRoot {
       for (var j = 0; j < fixture.absent.length; j++)
         if (stats.text.indexOf(fixture.absent[j]) >= 0) throw new Error("Unexpected " + fixture.name + ": " + fixture.absent[j])
       console.log("LOCAL_RENDER " + JSON.stringify({name:fixture.name,text:stats.text,width:stats.width,height:stats.height,contentWidth:stats.contentWidth,contentHeight:stats.contentHeight,lineCount:stats.lineCount,truncated:stats.truncated,windowHeight:window.height,implicitHeight:window.implicitHeight}))
+      if (stats.wrapMode !== Text.Wrap) throw new Error("Wrap ordinary words intact and split only oversized aliases")
+      if (fixture.name === "engine" && stats.text.indexOf("Engine averages (not current-task)\\nGeneration 12.4 tok/s · prompt 130.5 tok/s") < 0) throw new Error("Engine rates must share a separate line")
       if (stats.textFormat !== Text.PlainText || stats.truncated || stats.lineCount < 2 || stats.contentWidth > stats.width + 1 || stats.y + stats.contentHeight > window.height - 24 + 1) throw new Error("Native text clipped/markup")
       if (!card.grabToImage(function(image) {
         if (!image.saveToFile("/f/out/" + fixture.name + ".png")) throw new Error("Capture failed")
