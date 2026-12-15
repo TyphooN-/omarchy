@@ -70,6 +70,8 @@ The full stats block is always present, zeroed when there is nothing. An agent t
 
 When reporting `today*` stats, end `recentDays` on the local accounting date, even if that day's bucket is zero. The panel and device sync date the daily counters by that bucket, not by `updatedAt`.
 
+The Agents header sums enabled providers before they split into account lines. Today and this week (Monday through today) use only dated `recentDays` buckets. Recorded sums the four token fields of each model, including undated usage, over the history each source retains. The two views overlap and are never added together. Missing windows show a dash, not zero. `showTokensToday` controls the compact count on horizontal bars.
+
 ## Status
 
 The panel acts on a small vocabulary in `usageStatusText`, so the same situation reads the same for every agent:

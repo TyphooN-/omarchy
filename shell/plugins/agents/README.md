@@ -13,16 +13,17 @@ Every agent you use on one page, as one list of lines in the order you drag
 them into: a line per subscription account, per pay-as-you-go provider, and
 per local coding model added.
 
-- **Hero** — the agents robot, and a line that rotates through what the
-  token counts add up to across every agent: tokens this week and today, the
-  most used model, the busiest day, and today's prompts and sessions. Its
-  corner has + to add a subscription and >_ to start the default agent.
-  A retained record contributes to this week's summary only for dates in the
-  last seven local days. Its daily counters count as today only on their
-  recorded local date, including across sync.
+- **Hero** — the agents robot and a line that rotates through the most used
+  model, busiest day, and today's prompts and sessions. Its corner has + to
+  add a subscription and >_ to start the default agent.
+- **Token totals** — today, this week (since Monday), and all recorded model
+  usage stay together under the hero. Hover for exact counts. A dash means
+  no count is available. Only dated entries contribute to today and this
+  week, including across sync. Horizontal bars also show today's count;
+  set `showTokensToday` to `false` to keep just the icon.
 - **One line per subscription** — an agent with limits, a balance, a plan,
-  or accounts to show gets one; local history alone only feeds the hero's
-  line. Its mark, name, and plan (the account name or email on hover when known), then a compact line
+  or accounts to show gets one; local history alone only feeds the summary.
+  Its mark, name, and plan (the account name or email on hover when known), then a compact line
   per limit window: its meter and the time until it resets (the exact percentage
   on hover). A model-scoped allowance on the same clock (Claude's Fable weekly
   limit) is a tick on that window's meter rather than a line of its own; the

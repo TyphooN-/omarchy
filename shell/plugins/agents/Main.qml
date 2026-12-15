@@ -463,7 +463,7 @@ Item {
       || numberValue(p.activeDays) > 0 || numberValue(p.todayPrompts) > 0
       || numberValue(p.todaySessions) > 0 || (p.limits && p.limits.length > 0)
       || (p.accounts && p.accounts.length > 0) || !!p.balance || !!p.spend
-      || (p.ready === true && p.tierLabel !== "")
+      || (p.ready === true && p.tierLabel !== "") || tokenSummary([p]).hasUsage
   }
 
   // A prepaid agent's credit ledger. Like rate limits, the balance is
@@ -815,6 +815,65 @@ Item {
     return result
   }
 
+  // A provider's daily counters and model breakdown describe the same
+  // work. Only dated buckets belong to a day; only model buckets belong
+  // to the recorded total. Never add account lines or the two views.
+  readonly property var tokenTotals: tokenSummary(enabledProviders)
+
+  function tokenCount(value) {
+    return typeof value === "number" && value >= 0 && value <= 9007199254740991 && Math.floor(value) === value
+  }
+
+  function datedTokens(stats, dates) {
+    var result = {}
+    var recent = Array.isArray(stats.recentDays) ? stats.recentDays : []
+    for (var i = 0; i < recent.length; i++) {
+      var day = recent[i]
+      if (!day || dates.indexOf(day.date) < 0 || !tokenCount(day.messageCount)) continue
+      if (day.messageCount > 0 || stats.hasLocalStats !== false) result[day.date] = day.messageCount
+    }
+    return result
+  }
+
+  function tokenSummary(providers) {
+    var dates = recentDateStrings()
+    var today = dates[dates.length - 1]
+    var monday = dates[6 - (new Date(today + "T12:00:00").getDay() + 6) % 7]
+    var byDay = {}
+    var byModel = {}
+    var week = null
+    var recorded = null
+    var hasUsage = false
+    var fields = Object.keys(emptyTokenBucket())
+    for (var i = 0; i < providers.length; i++) {
+      var days = datedTokens(providers[i], dates)
+      for (var date in days) {
+        var count = days[date]
+        hasUsage = hasUsage || count > 0
+        byDay[date] = (byDay[date] || 0) + count
+        if (date >= monday) week = (week || 0) + count
+      }
+      var models = providers[i].modelUsage || {}
+      for (var id in models) {
+        var bucket = models[id] || {}
+        var name = friendlyModelName(id)
+        for (var k = 0; k < fields.length; k++) {
+          var value = bucket[fields[k]]
+          if (!tokenCount(value)) continue
+          hasUsage = hasUsage || value > 0
+          recorded = (recorded || 0) + value
+          byModel[name] = (byModel[name] || 0) + value
+        }
+      }
+    }
+    return {
+      today: tokenCount(byDay[today]) ? byDay[today] : null,
+      week: tokenCount(week) ? week : null,
+      recorded: tokenCount(recorded) ? recorded : null,
+      byDay: byDay, byModel: byModel, hasUsage: hasUsage
+    }
+  }
+
   function emptyTokenBucket() {
     return { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 }
   }
@@ -840,8 +899,8 @@ Item {
 
     function providerAcc(id) {
       if (providers[id]) return providers[id]
+      // An absent date is not an observation of zero tokens.
       var recentByDay = {}
-      for (var d = 0; d < dates.length; d++) recentByDay[dates[d]] = 0
       providers[id] = {
         providerId: id,
         providerName: "",
@@ -892,13 +951,9 @@ Item {
         var activeDates = Array.isArray(stats.activeDates) ? stats.activeDates : []
         for (var ad = 0; ad < activeDates.length; ad++) acc.activeDates[String(activeDates[ad])] = true
         acc.activeDays = Math.max(acc.activeDays, numberValue(stats.activeDays))
-        var recent = Array.isArray(stats.recentDays) ? stats.recentDays : []
-        for (var r = 0; r < recent.length; r++) {
-          var day = recent[r] || {}
-          var date = String(day.date || "")
-          if (acc.recentByDay[date] !== undefined)
-            acc.recentByDay[date] = combineNumber(additive, acc.recentByDay[date], day.messageCount)
-        }
+        var recent = datedTokens(stats, dates)
+        for (var date in recent)
+          acc.recentByDay[date] = combineNumber(additive, acc.recentByDay[date], recent[date])
 
         var usage = stats.modelUsage || {}
         for (var modelId in usage) {
@@ -913,7 +968,10 @@ Item {
     for (var id in providers) {
       var acc = providers[id]
       var recentDays = []
-      for (var di = 0; di < dates.length; di++) recentDays.push({ date: dates[di], messageCount: acc.recentByDay[dates[di]] || 0 })
+      for (var di = 0; di < dates.length; di++) {
+        var count = acc.recentByDay[dates[di]]
+        if (count !== undefined) recentDays.push({ date: dates[di], messageCount: count })
+      }
       var providerDevices = Object.keys(acc.devices).sort()
       outProviders[id] = {
         providerId: acc.providerId,

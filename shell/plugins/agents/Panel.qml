@@ -1836,47 +1836,22 @@ Panel {
 
   // ---------------------------------------------------------------- summary
   //
-  // The hero's line rotates through what the token counts add up to across
-  // every agent, now that they no longer get charts of their own.
-
+  // Totals stay in the header. Other highlights rotate in the hero.
   readonly property var summaryPhrases: {
-    var rev = usage.dataRevision
-    var dates = usage.recentDateStrings()
-    var week = 0
-    var today = 0
     var prompts = 0
     var sessions = 0
-    var byDay = {}
-    var byModel = {}
+    var byDay = usage.tokenTotals.byDay
+    var byModel = usage.tokenTotals.byModel
     var providers = usage.enabledProviders
     for (var i = 0; i < providers.length; i++) {
       var p = providers[i]
-      var days = p.recentDays || []
-      for (var d = 0; d < days.length; d++) {
-        var day = days[d]
-        if (dates.indexOf(day.date) < 0) continue
-        var tokens = Number(day.messageCount || 0)
-        week += tokens
-        byDay[day.date] = (byDay[day.date] || 0) + tokens
-      }
-      today += Number(p.todayTotalTokens || 0)
       if (p.hasPromptStats !== false) {
         prompts += Number(p.todayPrompts || 0)
         sessions += Number(p.todaySessions || 0)
       }
-      var models = p.modelUsage || {}
-      for (var id in models) {
-        var bucket = models[id] || {}
-        var total = Number(bucket.inputTokens || 0) + Number(bucket.outputTokens || 0)
-          + Number(bucket.cacheReadInputTokens || 0) + Number(bucket.cacheCreationInputTokens || 0)
-        var name = usage.friendlyModelName(id)
-        byModel[name] = (byModel[name] || 0) + total
-      }
     }
 
     var phrases = []
-    if (week > 0) phrases.push(Commons.I18n.tn("agents.tokensThisWeek", week).arg(usage.formatTokenCount(week)))
-    if (today > 0) phrases.push(Commons.I18n.tn("agents.tokensToday", today).arg(usage.formatTokenCount(today)))
     var topModel = ""
     for (var model in byModel) if (topModel === "" || byModel[model] > byModel[topModel]) topModel = model
     if (topModel !== "" && byModel[topModel] > 0) phrases.push(Commons.I18n.t("agents.mostlyModel").arg(topModel))
@@ -2013,6 +1988,8 @@ Panel {
       if (first) pointAt("choice", first.providerId)
     })
   }
+  readonly property bool showTokensToday: setting("showTokensToday", true) === true
+  readonly property real openPanelIndicatorWidth: button.labelText !== "" ? button.paintedContentWidth : 0
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
 
@@ -2168,6 +2145,8 @@ Panel {
     anchors.fill: parent
     bar: root.bar
     text: "󱚣"
+    labelText: root.showTokensToday && !vertical && usage.tokenTotals.today !== null
+      ? usage.formatTokenCount(usage.tokenTotals.today) : ""
     active: root.alarming
     onPressed: function(buttonCode) {
       if (buttonCode === Qt.RightButton) root.launchAgent()
@@ -2354,6 +2333,14 @@ Panel {
                 }
               }
             }
+          }
+
+          TokenTotals {
+            visible: root.indexShown && (usage.tokenTotals.hasUsage || usage.tokenTotals.today !== null)
+            width: column.width
+            source: usage
+            foreground: root.foreground
+            fontFamily: root.fontFamily
           }
 
           Loader {

@@ -120,6 +120,14 @@
   "agents.tierPrepaid": "Prepaid",
   "agents.setUpTitle": "Set up your agent",
   "agents.title": "Agents",
+  "agents.tokenCoverage": "Recorded usage only. Weeks start on Monday. A dash means no count is available.",
+  "agents.tokenDay": "Tokens today",
+  "agents.tokenHistory": "Recorded",
+  "agents.tokenWeek": "This week",
+  "agents.tokensRecorded": {
+    "one": "%1 token recorded",
+    "other": "%1 tokens recorded"
+  },
   "agents.tokensThisWeek": {
     "one": "%1 token this week",
     "other": "%1 tokens this week"

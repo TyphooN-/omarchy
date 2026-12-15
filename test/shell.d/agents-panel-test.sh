@@ -52,7 +52,7 @@ class FixtureDate extends Date {
 }
 const usageFunctions = mainSource.match(/^  function [^\n]*\{(?:[^\n]*\}$|\n[^]*?^  \})/gm).join('\n')
 const usageCalendar = new Function('Date', 'root', 'syncRevision', 'aggregateData', usageFunctions +
-  '\nreturn {displayProvider, providerSnapshot, aggregateSnapshots}')(FixtureDate, { syncEnabled: false }, 0, null)
+  '\nreturn {displayProvider, providerSnapshot, aggregateSnapshots, providerHasData, tokenSummary}')(FixtureDate, { syncEnabled: false }, 0, null)
 for (const id of ['opencode-other', 'pi-other', 'local']) {
   const recorded = {
     id, ready: true, todayTotalTokens: 114, todayPrompts: 2, todaySessions: 1,
@@ -82,6 +82,42 @@ for (const id of ['opencode-other', 'pi-other', 'local']) {
     assertEqual(data.modelUsage.fixture.inputTokens, 114, id + ' ' + surface + ' keeps cumulative usage')
   }
 }
+
+// The header and bar use the same counts, even for agents with no section.
+const { displayProvider, providerHasData, tokenSummary, aggregateSnapshots } = usageCalendar
+const counts = providers => {
+  const summary = tokenSummary(providers)
+  return [summary.today, summary.week, summary.recorded]
+}
+const tokens = {
+  id: 'fireworks', scope: 'account', hasPromptStats: false, todayTotalTokens: 7,
+  recentDays: [{ date: '2026-01-04', messageCount: 50 }, { date: '2026-01-05', messageCount: 10 },
+               { date: '2026-01-07', messageCount: 7 }],
+  modelUsage: { a: {inputTokens: 40, outputTokens: 20, cacheReadInputTokens: 2, cacheCreationInputTokens: 5} }
+}
+wallTime = new Date(2026, 0, 7, 23, 59)
+const modelsOnly = displayProvider({id: 'offline', modelUsage: {b: {outputTokens: 5}}})
+assert(providerHasData(modelsOnly) && !subscribed(modelsOnly), 'model-only history counts without an empty subscription section')
+assert(providerHasData(displayProvider({id: 'days', recentDays: tokens.recentDays})), 'dated tokens alone earn summary coverage')
+assert(!providerHasData(displayProvider({id: 'empty', recentDays: [{date: '2026-01-07', messageCount: 0}]})), 'unused agents stay out')
+assertDeepEqual(counts([modelsOnly, displayProvider(tokens)]), [7, 17, 72], 'calendar week starts on Monday; recorded buckets are not added to dated counts')
+assertDeepEqual(counts([modelsOnly, displayProvider({id: 'legacy', todayTotalTokens: 99})]), [null, null, 5], 'no date is not today and missing counters are not zero')
+assertDeepEqual(counts([displayProvider({id: 'quiet', recentDays: [{date: '2026-01-07', messageCount: 0}]})]), [0, 0, null], 'a dated zero is known')
+const sync = () => aggregateSnapshots(['desktop', 'laptop'].map(deviceId => ({deviceId, providers: {
+  fireworks: tokens, local: {...tokens, scope: 'device', hasPromptStats: true}
+}}))).providers
+assertDeepEqual(counts(Object.values(sync())), [21, 51, 201], 'account replicas count once and native device usage adds')
+wallTime = new Date(2026, 0, 8, 0, 1)
+assertDeepEqual(counts([displayProvider(tokens)]), [null, 17, 67], 'midnight drops only the expired day, not this week or recorded usage')
+assertDeepEqual(counts(Object.values(sync())), [null, 51, 201], 'sync does not fill unobserved dates with fabricated zeros')
+wallTime = new Date(2026, 0, 12, 0, 1)
+assertDeepEqual(counts([displayProvider(tokens)]), [null, null, 67], 'Monday starts a new week even if the record never changed')
+const day = messageCount => ({date: '2026-01-12', messageCount})
+assertDeepEqual(counts([{recentDays: [day(5), day(5), null], modelUsage: {m: {inputTokens: -1, outputTokens: '8'}}}]),
+  [5, 5, null], 'a date contributes once; malformed counts are not coerced')
+assertDeepEqual(counts([{recentDays: [day(Number.MAX_SAFE_INTEGER)]}, {recentDays: [day(1)]},
+  {modelUsage: {m: {inputTokens: Number.MAX_SAFE_INTEGER, outputTokens: 1}}}]), [null, null, null], 'overflow cannot publish a rounded total')
+assert(panelSource.includes('TokenTotals {') && panelSource.includes('usage.tokenTotals.today'), 'persistent totals are wired to the panel and bar')
 
 // A reworded collector line would silently fall back to English, so every
 // fixed help line the collectors cache must still be one the panel maps.
