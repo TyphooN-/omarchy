@@ -79,6 +79,7 @@ omarchy-pkg-add|omarchy-pkg-aur-add)
   case $package in
   chromium) command=chromium ;;
   firefox) command=firefox ;;
+  librewolf) command=librewolf ;;
   zen-browser-bin) command=zen-browser ;;
   cursor-bin) command=cursor ;;
   sublime-text-4) command=subl ;;
@@ -97,6 +98,7 @@ omarchy-install-browser)
   brave-origin) command=brave-origin ;;
   edge) command=microsoft-edge-stable ;;
   firefox) command=firefox ;;
+  librewolf) command=librewolf ;;
   zen) command=zen-browser ;;
   ladybird) command=ladybird ;;
   esac
@@ -189,6 +191,7 @@ browser_cases=(
   'brave-origin brave-origin browser:brave-origin'
   'edge microsoft-edge-stable browser:edge'
   'firefox firefox browser:firefox'
+  'librewolf librewolf browser:librewolf'
   'zen zen-browser browser:zen'
   'ladybird ladybird browser:ladybird'
 )
@@ -281,6 +284,16 @@ grep -Fxq "sudo:install -m 644 -o root -g root -T $ROOT/default/firefox/policies
   fail "Firefox browser installer copies policies.json without following a destination symlink"
 [[ -e $installed_dir/firefox ]] || fail "Firefox browser installer marks firefox installed"
 pass "Firefox browser installer restores the complete Omarchy setup"
+
+: >"$install_log"
+: >"$setup_log"
+rm -f "$installed_dir/librewolf"
+OMARCHY_TEST_REAL_BROWSER_INSTALL=true omarchy-default-browser --install librewolf >/dev/null
+[[ $(<"$install_log") == "pkg:librewolf" ]] || fail "LibreWolf browser installer installs the package"
+[[ $(omarchy-default-browser) == "librewolf" ]] || fail "LibreWolf becomes the default after its full installer succeeds"
+OMARCHY_TEST_BROWSER_EXTENSIONS_STALE=true omarchy-default-browser librewolf
+[[ ! -s $setup_log ]] || fail "LibreWolf gets no Firefox policies or Chromium extensions" "$(<"$setup_log")"
+pass "LibreWolf browser installer leaves its own privacy defaults in place"
 
 : >"$install_log"
 : >"$setup_log"
