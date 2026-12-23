@@ -32,7 +32,7 @@ chrome)
 chromium)
   echo "Removing Chromium..."
   set_fallback_default_browser chromium.desktop
-  omarchy-pkg-drop chromium
+  omarchy-pkg-drop chromium ungoogled-chromium-bin
   rm -f ~/.config/chromium-flags.conf
   sudo rm -f /etc/chromium/policies/managed/color.json /etc/chromium/policies/managed/omarchy.json /etc/chromium/policies/recommended/omarchy.json
   ;;

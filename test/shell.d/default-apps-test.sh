@@ -44,6 +44,12 @@ printf 'sudo:%s\n' "$*" >>"$OMARCHY_TEST_SETUP_LOG"
 [[ ${OMARCHY_TEST_SETUP_FAIL:-} != "sudo" ]]
 SH
 
+# An installed chromium marker holds the name of the package that provides it.
+cat >"$mock_bin/pacman" <<'SH'
+#!/bin/bash
+[[ $* == "-Qq chromium" ]] && cat "$OMARCHY_TEST_INSTALLED_DIR/chromium"
+SH
+
 cat >"$mock_bin/xdg-settings" <<'SH'
 #!/bin/bash
 case $1 in
@@ -278,6 +284,20 @@ grep -Fxq 'omarchy-install-chromium-ytdlp:' "$setup_log" ||
 grep -Fxq 'omarchy-theme-set-browser:' "$setup_log" ||
   fail "Chromium browser installer applies the current theme"
 pass "Chromium browser installer restores the complete Omarchy setup"
+
+# The two builds share a command and a desktop entry, so picking one while the
+# other is installed must swap the packages instead of reporting success.
+omarchy-default-browser firefox
+assert_missing_opens_installer browser ungoogled-chromium
+echo ungoogled-chromium-bin >"$installed_dir/chromium"
+omarchy-default-browser ungoogled-chromium
+[[ $(omarchy-default-browser) == "ungoogled-chromium" ]] || fail "Ungoogled Chromium is told apart from Chromium"
+assert_missing_opens_installer browser chromium
+: >"$setup_log"
+OMARCHY_TEST_REAL_BROWSER_INSTALL=true omarchy-install-browser chromium >/dev/null
+grep -Fxq 'sudo:pacman -S --noconfirm --ask 4 chromium' "$setup_log" ||
+  fail "Chromium replaces the ungoogled build instead of passing for installed" "$(<"$setup_log")"
+pass "Chromium and Ungoogled Chromium replace each other"
 
 : >"$install_log"
 : >"$setup_log"

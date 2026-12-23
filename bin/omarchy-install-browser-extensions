@@ -26,7 +26,7 @@ fi
 flags=""
 case ${1:-} in
 chrome) profile=google-chrome ;;
-chromium) profile=chromium; flags=chromium-flags.conf ;;
+chromium | ungoogled-chromium) profile=chromium; flags=chromium-flags.conf ;;
 brave) profile=BraveSoftware/Brave-Browser; flags=brave-flags.conf ;;
 brave-origin) profile=BraveSoftware/Brave-Origin; flags=brave-origin-flags.conf ;;
 edge) profile=microsoft-edge; flags=microsoft-edge-stable-flags.conf ;;

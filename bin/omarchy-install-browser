@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # omarchy:summary=Install a supported browser
-# omarchy:args=<chromium|chrome|brave|brave-origin|edge|firefox|librewolf|zen|ladybird>
+# omarchy:args=<chromium|ungoogled-chromium|chrome|brave|brave-origin|edge|firefox|librewolf|zen|ladybird>
 # omarchy:examples=omarchy install browser chromium | omarchy install browser firefox
 
 set -e
@@ -50,19 +50,36 @@ setup_firefox_wayland() {
 
 # Once the package is installed the menu no longer offers to set it up.
 case $1 in
-chromium | chrome | edge | brave | brave-origin | firefox | zen) omarchy-apply-app-setup --check ;;
+chromium | ungoogled-chromium | chrome | edge | brave | brave-origin | firefox | zen) omarchy-apply-app-setup --check ;;
 esac
 
 case $1 in
 chromium)
   echo "Installing Chromium..."
-  omarchy-pkg-add-curated chromium
+  if [[ $(pacman -Qq chromium 2>/dev/null) == ungoogled-chromium* ]]; then
+    # The ungoogled build provides chromium, so omarchy-pkg-add-curated would
+    # find nothing to do. --ask 4 accepts the swap, which --noconfirm declines.
+    sudo pacman -S --noconfirm --ask 4 chromium
+  else
+    omarchy-pkg-add-curated chromium
+  fi
 
   omarchy-apply-app-setup chromium
   copy_chromium_flags ~/.config/chromium-flags.conf
   omarchy-theme-set-browser
   omarchy-lifecycle-dispatch post-install chromium
   announce_browser_installed "Chromium"
+  ;;
+ungoogled-chromium)
+  echo "Installing Ungoogled Chromium in place of Chromium..."
+  yay -S --noconfirm --needed --ask 4 -- ungoogled-chromium-bin || exit 1
+
+  # It reads Chromium's own policies, flags and profile.
+  omarchy-apply-app-setup chromium
+  copy_chromium_flags ~/.config/chromium-flags.conf
+  omarchy-theme-set-browser
+  omarchy-lifecycle-dispatch post-install chromium
+  announce_browser_installed "Ungoogled Chromium"
   ;;
 chrome)
   echo "Installing Chrome..."
@@ -141,7 +158,7 @@ ladybird)
   announce_browser_installed "Ladybird"
   ;;
 *)
-  echo "Usage: omarchy-install-browser <chromium|chrome|brave|brave-origin|edge|firefox|librewolf|zen|ladybird>"
+  echo "Usage: omarchy-install-browser <chromium|ungoogled-chromium|chrome|brave|brave-origin|edge|firefox|librewolf|zen|ladybird>"
   exit 1
   ;;
 esac

@@ -651,6 +651,9 @@
   "setup.default.browser.chromium": {
     "label": "Chromium"
   },
+  "setup.default.browser.ungoogled-chromium": {
+    "label": "Ungoogled Chromium"
+  },
   "setup.default.browser.chrome": {
     "label": "Chrome"
   },
