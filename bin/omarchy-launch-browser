@@ -86,11 +86,16 @@ done
 if [[ -n $url && -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]]; then
   # The binary name is only a guess at the window class (Zen runs zen-bin as
   # class zen), so prefer the class the desktop entry declares, then the guess.
+  # Waterfox declares waterfox-default and runs waterfox-g but opens as class
+  # waterfox, so try the name of the entry itself last.
   guessed_pattern="^$(basename "$browser_exec" -stable).*$"
+  entry_pattern="^${default_browser%.desktop}$"
   if [[ -n $browser_class ]]; then
     omarchy-hyprland-focus-app "^$browser_class$" ||
-      omarchy-hyprland-focus-app "$guessed_pattern" || true
+      omarchy-hyprland-focus-app "$guessed_pattern" ||
+      omarchy-hyprland-focus-app "$entry_pattern" || true
   else
-    omarchy-hyprland-focus-app "$guessed_pattern" || true
+    omarchy-hyprland-focus-app "$guessed_pattern" ||
+      omarchy-hyprland-focus-app "$entry_pattern" || true
   fi
 fi

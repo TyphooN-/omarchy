@@ -51,6 +51,14 @@ Exec=$test_tmp/opt/zen-browser-bin/zen-bin %u
 StartupWMClass=zen
 EOF
 
+# Waterfox's window class is neither the one it declares nor its command, only
+# the name of its desktop entry.
+cat >"$test_home/.local/share/applications/waterfox.desktop" <<'EOF'
+[Desktop Entry]
+Exec=waterfox-g %u
+StartupWMClass=waterfox-default
+EOF
+
 cat >"$mock_bin/xdg-settings" <<'SH'
 #!/bin/bash
 [[ -z ${BROWSER:-} ]] || printf '%s\n' "$BROWSER" >"$OMARCHY_TEST_XDG_SETTINGS_BROWSER"
@@ -74,7 +82,9 @@ cp "$mock_bin/systemd-run" "$mock_bin/omarchy-launch-app"
 cat >"$mock_bin/omarchy-hyprland-focus-app" <<'SH'
 #!/bin/bash
 printf '%s\n' "$1" >"$OMARCHY_TEST_BROWSER_FOCUS"
+[[ -z ${OMARCHY_TEST_WINDOW_CLASS:-} || $OMARCHY_TEST_WINDOW_CLASS =~ $1 ]]
 SH
+cp "$mock_bin/chromium" "$mock_bin/waterfox-g"
 chmod +x "$mock_bin"/*
 
 launch_log="$test_tmp/launch"
@@ -123,6 +133,14 @@ HOME="$test_home" PATH="$mock_bin:$ROOT/bin:$PATH" HYPRLAND_INSTANCE_SIGNATURE=t
 
 grep -Fx '^zen$' "$focus_log" >/dev/null ||
   fail "browser launcher focuses the window class the desktop entry declares"
+
+HOME="$test_home" PATH="$mock_bin:$ROOT/bin:$PATH" HYPRLAND_INSTANCE_SIGNATURE=test \
+  OMARCHY_TEST_DEFAULT_BROWSER=waterfox.desktop OMARCHY_TEST_WINDOW_CLASS=waterfox \
+  OMARCHY_TEST_BROWSER_LAUNCH="$launch_log" OMARCHY_TEST_BROWSER_FOCUS="$focus_log" \
+  bash "$ROOT/bin/omarchy-launch-browser" "https://example.test/waterfox"
+
+grep -Fx '^waterfox$' "$focus_log" >/dev/null ||
+  fail "browser launcher focuses a window that only the desktop entry's name matches" "$(<"$focus_log")"
 
 pass "browser launcher follows opened links to the browser workspace"
 

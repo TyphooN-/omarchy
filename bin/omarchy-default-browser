@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # omarchy:summary=Set the default browser for Omarchy and XDG handlers
-# omarchy:args=[chromium|ungoogled-chromium|chrome|brave|brave-origin|edge|firefox|librewolf|zen|ladybird]
+# omarchy:args=[chromium|ungoogled-chromium|chrome|brave|brave-origin|edge|vivaldi|helium|firefox|librewolf|waterfox|floorp|mullvad|zen|ladybird]
 # omarchy:examples=omarchy default browser firefox | omarchy default browser brave
 
 installing=false
@@ -28,8 +28,13 @@ if (($# == 0)); then
   brave-browser.desktop) echo "brave" ;;
   brave-origin.desktop) echo "brave-origin" ;;
   microsoft-edge.desktop) echo "edge" ;;
+  vivaldi-stable.desktop) echo "vivaldi" ;;
+  helium.desktop) echo "helium" ;;
   firefox.desktop) echo "firefox" ;;
   librewolf.desktop) echo "librewolf" ;;
+  waterfox.desktop) echo "waterfox" ;;
+  floorp.desktop) echo "floorp" ;;
+  mullvad-browser.desktop) echo "mullvad" ;;
   zen.desktop) echo "zen" ;;
   org.ladybird.Ladybird.desktop) echo "ladybird" ;;
   *) echo "$current_browser" ;;
@@ -44,12 +49,17 @@ chrome) browser="chrome"; command="google-chrome-stable"; desktop_id="google-chr
 brave) browser="brave"; command="brave"; desktop_id="brave-browser.desktop"; name="Brave"; glyph=󰖟 ;;
 brave-origin) browser="brave-origin"; command="brave-origin"; desktop_id="brave-origin.desktop"; name="Brave Origin"; glyph=󰖟 ;;
 edge) browser="edge"; command="microsoft-edge-stable"; desktop_id="microsoft-edge.desktop"; name="Edge"; glyph=󰇩 ;;
+vivaldi) browser="vivaldi"; command="vivaldi-stable"; desktop_id="vivaldi-stable.desktop"; name="Vivaldi"; glyph=󰖟 ;;
+helium) browser="helium"; command="helium-browser"; desktop_id="helium.desktop"; name="Helium"; glyph=󰖟 ;;
 firefox) browser="firefox"; command="firefox"; desktop_id="firefox.desktop"; name="Firefox"; glyph=󰈹 ;;
 librewolf) browser="librewolf"; command="librewolf"; desktop_id="librewolf.desktop"; name="LibreWolf"; glyph=󰈹 ;;
+waterfox) browser="waterfox"; command="waterfox"; desktop_id="waterfox.desktop"; name="Waterfox"; glyph=󰖟 ;;
+floorp) browser="floorp"; command="floorp"; desktop_id="floorp.desktop"; name="Floorp"; glyph=󰖟 ;;
+mullvad) browser="mullvad"; command="mullvad-browser"; desktop_id="mullvad-browser.desktop"; name="Mullvad Browser"; glyph=󰖟 ;;
 zen) browser="zen"; command="zen-browser"; desktop_id="zen.desktop"; name="Zen"; glyph=󰖟 ;;
 ladybird) browser="ladybird"; command="ladybird"; desktop_id="org.ladybird.Ladybird.desktop"; name="Ladybird"; glyph= ;;
 *)
-  echo "Usage: omarchy-default-browser <chromium|ungoogled-chromium|chrome|brave|brave-origin|edge|firefox|librewolf|zen|ladybird>"
+  echo "Usage: omarchy-default-browser <chromium|ungoogled-chromium|chrome|brave|brave-origin|edge|vivaldi|helium|firefox|librewolf|waterfox|floorp|mullvad|zen|ladybird>"
   exit 1
   ;;
 esac
@@ -60,7 +70,7 @@ if omarchy-cmd-missing "$command" || [[ $command == "chromium" && $(chromium_bui
   else
     omarchy-install-browser "$browser" || exit 1
   fi
-elif [[ $browser != "firefox" && $browser != "librewolf" && $browser != "zen" && $browser != "ladybird" ]] && ! omarchy-install-browser-extensions --check "$browser"; then
+elif [[ $browser =~ ^((ungoogled-)?chromium|chrome|brave|brave-origin|edge)$ ]] && ! omarchy-install-browser-extensions --check "$browser"; then
   # The bundled extensions reach each browser through copies taken at setup,
   # which go stale when an extension or its id changes. Chrome's copy is a
   # root-owned policy, so repair it where a sudo prompt can be answered.

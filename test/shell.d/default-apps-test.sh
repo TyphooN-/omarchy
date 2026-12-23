@@ -105,6 +105,10 @@ omarchy-install-browser)
   edge) command=microsoft-edge-stable ;;
   firefox) command=firefox ;;
   librewolf) command=librewolf ;;
+  vivaldi) command=vivaldi-stable ;;
+  helium) command=helium-browser ;;
+  waterfox|floorp) command=$selection ;;
+  mullvad) command=mullvad-browser ;;
   zen) command=zen-browser ;;
   ladybird) command=ladybird ;;
   esac
@@ -207,6 +211,11 @@ browser_cases=(
   'edge microsoft-edge-stable browser:edge'
   'firefox firefox browser:firefox'
   'librewolf librewolf browser:librewolf'
+  'vivaldi vivaldi-stable browser:vivaldi'
+  'helium helium-browser browser:helium'
+  'waterfox waterfox browser:waterfox'
+  'floorp floorp browser:floorp'
+  'mullvad mullvad-browser browser:mullvad'
   'zen zen-browser browser:zen'
   'ladybird ladybird browser:ladybird'
 )

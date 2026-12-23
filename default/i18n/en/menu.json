@@ -666,11 +666,26 @@
   "setup.default.browser.edge": {
     "label": "Edge"
   },
+  "setup.default.browser.vivaldi": {
+    "label": "Vivaldi"
+  },
+  "setup.default.browser.helium": {
+    "label": "Helium"
+  },
   "setup.default.browser.firefox": {
     "label": "Firefox"
   },
   "setup.default.browser.librewolf": {
     "label": "LibreWolf"
+  },
+  "setup.default.browser.waterfox": {
+    "label": "Waterfox"
+  },
+  "setup.default.browser.floorp": {
+    "label": "Floorp"
+  },
+  "setup.default.browser.mullvad": {
+    "label": "Mullvad Browser"
   },
   "setup.default.browser.zen": {
     "label": "Zen"

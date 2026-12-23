@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # omarchy:summary=Install a supported browser
-# omarchy:args=<chromium|ungoogled-chromium|chrome|brave|brave-origin|edge|firefox|librewolf|zen|ladybird>
+# omarchy:args=<chromium|ungoogled-chromium|chrome|brave|brave-origin|edge|vivaldi|helium|firefox|librewolf|waterfox|floorp|mullvad|zen|ladybird>
 # omarchy:examples=omarchy install browser chromium | omarchy install browser firefox
 
 set -e
@@ -125,6 +125,18 @@ brave-origin)
   omarchy-lifecycle-dispatch post-install brave-origin
   announce_browser_installed "Brave Origin"
   ;;
+vivaldi)
+  echo "Installing Vivaldi..."
+  omarchy-pkg-add vivaldi || exit 1
+
+  announce_browser_installed "Vivaldi"
+  ;;
+helium)
+  echo "Installing Helium..."
+  omarchy-pkg-add helium-browser-bin || exit 1
+
+  announce_browser_installed "Helium"
+  ;;
 firefox)
   echo "Installing Firefox..."
   omarchy-pkg-add-curated firefox
@@ -140,6 +152,24 @@ librewolf)
 
   # Preserve LibreWolf's own privacy defaults instead of copying Firefox policies.
   announce_browser_installed "LibreWolf"
+  ;;
+waterfox)
+  echo "Installing Waterfox..."
+  omarchy-pkg-aur-add waterfox-bin || exit 1
+
+  announce_browser_installed "Waterfox"
+  ;;
+floorp)
+  echo "Installing Floorp..."
+  omarchy-pkg-aur-add floorp-bin || exit 1
+
+  announce_browser_installed "Floorp"
+  ;;
+mullvad)
+  echo "Installing Mullvad Browser..."
+  omarchy-pkg-aur-add mullvad-browser-bin || exit 1
+
+  announce_browser_installed "Mullvad Browser"
   ;;
 zen)
   echo "Installing Zen..."
@@ -158,7 +188,7 @@ ladybird)
   announce_browser_installed "Ladybird"
   ;;
 *)
-  echo "Usage: omarchy-install-browser <chromium|ungoogled-chromium|chrome|brave|brave-origin|edge|firefox|librewolf|zen|ladybird>"
+  echo "Usage: omarchy-install-browser <chromium|ungoogled-chromium|chrome|brave|brave-origin|edge|vivaldi|helium|firefox|librewolf|waterfox|floorp|mullvad|zen|ladybird>"
   exit 1
   ;;
 esac
