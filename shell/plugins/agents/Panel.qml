@@ -2027,6 +2027,7 @@ Panel {
   Main {
     id: usage
     settings: root.settings
+    panelVisible: panel.visible
     localModelLines: root.localModelLines
     localDefaultTarget: root.localDefaultTarget
   }
