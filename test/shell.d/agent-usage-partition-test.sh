@@ -983,8 +983,8 @@ pass "each harness's own id for a plan is counted once, by the collector that me
 # Kimi Code, Qwen Code, Hermes and Mistral Vibe keep stores of their own and
 # record where each request went: each request on a route counts once, by
 # the harness's own collector when its service billed it, by `local` on a
-# server you run, and by nobody on any other provider or a gateway, since no
-# other collector reads these stores.
+# server you run, or by another collector that reads that route. A gateway
+# that nothing can place counts nowhere.
 HARNESS_HOME="$WORK/harnesses"
 mkdir -p "$HARNESS_HOME"
 python3 - "$HARNESS_HOME" "$WORK/harness-cells.json" <<'PY'
@@ -1063,7 +1063,25 @@ CREATE TABLE session_model_usage (session_id TEXT NOT NULL, model TEXT NOT NULL,
 HERMES_ROUTES = [
   ("nous", "https://inference-api.nousresearch.com/v1", "hermes"),
   ("custom", "http://127.0.0.1:8080/v1", "local"),
-  ("openrouter", "https://openrouter.ai/api/v1", None),
+  ("openrouter", "https://openrouter.ai/api/v1", "openrouter"),
+  ("openai-codex", "https://chatgpt.com/backend-api/codex", "codex"),
+  ("anthropic", "https://api.anthropic.com", "claude"),
+  ("xai-oauth", "https://cli-chat-proxy.grok.com/v1", "grok"),
+  ("xai", "https://api.x.ai/v1", "grok"),
+  ("deepseek", "", "deepseek"),
+  ("kimi-coding", "https://api.kimi.com/coding", "kimi"),
+  ("minimax-oauth", "https://api.minimax.io/anthropic", "minimax"),
+  ("qwen-oauth", "https://portal.qwen.ai/v1", "qwen"),
+  ("ollama-cloud", "https://ollama.com/v1", "ollama"),
+  ("zai", "https://api.z.ai/api/paas/v4", "zai"),
+  ("meta-ai", "https://api.meta.ai/v1", "muse"),
+  ("mistral", "https://api.mistral.ai/v1", "vibe"),
+  ("proxy", "https://llm.eu.kimchi.dev/anthropic", "kimchi"),
+  ("synthetic", "https://api.synthetic.new/openai/v1", "synthetic"),
+  ("openai-codex", "https://api.openai.com/v1", "hermes"),
+  ("anthropic", "https://openrouter.ai/api/v1", "openrouter"),
+  ("xai-oauth", "https://cli-chat-proxy.grok.com.example/v1", None),
+  ("fireworks", "https://api.fireworks.ai/inference/v1", None),
 ]
 usage_sql = "INSERT INTO session_model_usage (session_id, model, billing_provider, billing_base_url, input_tokens) VALUES (?, ?, ?, ?, ?)"
 prompt_sql = "INSERT INTO messages (session_id, role, timestamp) VALUES (?, 'user', ?)"
@@ -1160,7 +1178,7 @@ for cid in sys.argv[2:]:
     continue
   if cid == "hermes":
     tokens = sum(cell["tokens"] for cell in cells.values() if cell["owner"] == cid)
-    expected = {"todayTotalTokens": tokens, "todaySessions": 2, "totalSessions": 2, "todayPrompts": 3, "totalPrompts": 3}
+    expected = {"todayTotalTokens": tokens, "todaySessions": 3, "totalSessions": 3, "todayPrompts": 5, "totalPrompts": 5}
     for key, value in expected.items():
       if record.get(key) != value:
         print(f"Hermes profile copy: {key} = {record.get(key)}, expected {value}")
@@ -1216,6 +1234,127 @@ assert before == after > 0, (before, after)
 PY
 done
 pass "Hermes and Local ignore scans that counted copied sessions twice"
+
+# A resumed session can bill today's requests to a new model, and a
+# background task to a different service. One cumulative counter spanning
+# midnight has no daily split. Older Hermes kept only session counters.
+LEDGER_HOME="$WORK/hermes-ledger"
+mkdir -p "$LEDGER_HOME/.hermes/profiles/old"
+python3 - "$LEDGER_HOME/.hermes" <<'PY'
+import sqlite3, sys, time
+from pathlib import Path
+
+root = Path(sys.argv[1])
+now = time.time()
+past = now - 3 * 86400
+db = sqlite3.connect(root / "state.db")
+db.executescript("""
+CREATE TABLE sessions (id TEXT, model TEXT, started_at REAL, billing_provider TEXT, input_tokens INTEGER);
+CREATE TABLE messages (session_id TEXT, role TEXT, timestamp REAL);
+CREATE TABLE session_model_usage (session_id TEXT, model TEXT, billing_provider TEXT, task TEXT, input_tokens INTEGER,
+  output_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER, reasoning_tokens INTEGER, first_seen REAL, last_seen REAL);
+""")
+# Absolute gateway updates also advance the session counter. Only the
+# remainder after main and voice calls belongs to the aggregate model.
+# A separate title call is not part of that session counter.
+db.execute("INSERT INTO sessions VALUES ('chat', 'main', ?, '', ?)", (past, 6 * 11 + 9))
+db.execute("INSERT INTO messages VALUES ('chat','user',?)", (now,))
+for model, provider, task, first, last in [
+  ('aux', 'xai-oauth', 'title', past, now), ('voice', 'xai-oauth', 'voice_chat', past, now),
+  ('main', 'openai-codex', '', now, now),
+  ('missing', 'openai-codex', '', None, now), ('future', 'openai-codex', '', now, now + 86400),
+  ('reversed', 'openai-codex', '', now, past), ('span', 'openai-codex', '', past, now),
+]:
+  db.execute("INSERT INTO session_model_usage VALUES ('chat', ?, ?, ?, 11, 7, 5, 3, 6, ?, ?)", (model, provider, task, first, last))
+db.execute("INSERT INTO sessions VALUES ('old', 'legacy', ?, 'nous', 41)", (past,))
+db.execute("INSERT INTO session_model_usage VALUES ('old', 'legacy', 'nous', '', 41, 0, 0, 0, 0, ?, ?)", (past, now))
+# Some gateway sessions have only an absolute update even on the new
+# schema. Neither a delegated task nor a summary is a typed prompt.
+db.executescript("""
+ALTER TABLE sessions ADD COLUMN source TEXT;
+ALTER TABLE sessions ADD COLUMN ended_at REAL;
+ALTER TABLE messages ADD COLUMN _compressed_summary INTEGER DEFAULT 0;
+""")
+db.execute("UPDATE sessions SET ended_at = ?", (now,))
+db.execute("INSERT INTO sessions VALUES ('child', 'worker', ?, 'nous', 29, 'subagent', ?)", (now, now))
+# A still-open session that started days ago has no defensible day for its
+# absolute counter. Don't pin it all on the first day or on today.
+db.execute("INSERT INTO sessions VALUES ('open', 'ongoing', ?, 'nous', 31, 'local', NULL)", (past,))
+db.execute("INSERT INTO messages VALUES ('child','user',?,0)", (now,))
+db.execute("INSERT INTO messages VALUES ('chat','user',?,1)", (now,))
+db.commit()
+db.close()
+db = sqlite3.connect(root / "profiles/old/state.db")
+db.executescript("""
+CREATE TABLE sessions (id TEXT, model TEXT, started_at REAL, ended_at REAL, billing_provider TEXT, input_tokens INTEGER, output_tokens INTEGER);
+CREATE TABLE messages (session_id TEXT, role TEXT, timestamp REAL);
+""")
+db.execute("INSERT INTO sessions VALUES ('old', 'legacy', ?, ?, 'nous', 41, 0)", (past, now))
+db.execute("INSERT INTO sessions VALUES ('other', 'older', ?, NULL, 'nous', 13, 4)", (now,))
+db.commit()
+db.close()
+PY
+for id in codex grok hermes; do
+  run_collector "$LEDGER_HOME" "$id" "$WORK/ledger-$id" --limits-only
+  [[ $(<"$WORK/ledger-$id.status") == 0 ]] || fail "$id failed to read Hermes usage"
+done
+python3 - "$WORK" <<'PY' || fail "Hermes counters need trustworthy dates and one session owner"
+import json, sys
+from pathlib import Path
+
+for owner, lifetime, today, sessions, prompts in [
+  ("codex", 5 * 26 + 9, 26, 1, 1), ("grok", 2 * 26, 0, 0, 0), ("hermes", 41 + 17 + 29 + 31, 17 + 29, 4, 0),
+]:
+  r = json.loads((Path(sys.argv[1]) / f"ledger-{owner}.json").read_text())
+  assert r["ready"] and r["hasLocalStats"] and not r["limits"], owner
+  assert sum(sum(b.values()) for b in r["modelUsage"].values()) == lifetime, (owner, r["modelUsage"])
+  assert r["todayTotalTokens"] == sum(day["messageCount"] for day in r["recentDays"]) == today, owner
+  assert (r["totalSessions"], r["totalPrompts"]) == (sessions, prompts), owner
+  if owner == "codex":
+    assert r["todayTokensByModel"] == {"main": 26}
+    assert r["modelUsage"]["main"]["inputTokens"] == 11 + 9
+PY
+pass "Hermes dates only single-day counters, counts legacy usage once and keeps tasks off prompt totals"
+
+# A provider scan overlays only local work. The account meter already covers
+# Hermes, and a second reader in the same forced batch reuses the scan.
+HOME="$HARNESS_HOME" XDG_CACHE_HOME="$HARNESS_HOME/.cache" python3 -IB - "$ROOT" <<'PY' || fail "Hermes should supplement only device usage"
+import io, json, os, sys, time
+from contextlib import redirect_stdout
+from pathlib import Path
+from types import SimpleNamespace
+
+sys.path.insert(0, str(Path(sys.argv[1]) / "shell/plugins/agents"))
+from collectors import Stats, base_record
+from hermes_usage import emit_with_hermes
+
+os.environ.pop("HERMES_HOME", None)
+os.environ.pop("HERMES_DATA_DIR_SUFFIX", None)
+os.environ["OMARCHY_AGENT_USAGE_REFRESH_AT"] = str(time.time())
+
+
+def rendered(record):
+  out = io.StringIO()
+  with redirect_stdout(out):
+    emit_with_hermes(record, SimpleNamespace(force=True, limits_only=False))
+  return json.loads(out.getvalue())
+
+
+native = Stats()
+native.add(native.today, "existing", "native", 19, 0, 0, 0)
+record = base_record("openrouter", "OpenRouter", ready=True, limits=[{"label": "Weekly"}], **native.snapshot())
+account = dict(record, scope="account", hasPromptStats=False)
+assert rendered(account) == account
+merged = rendered(record)
+assert merged["todayTotalTokens"] > 19 and merged["todayTokensByModel"]["native"] == 19
+assert merged["totalSessions"] == 3 and merged["activeDays"] == 1
+assert merged["limits"] == record["limits"] and "byProvider" not in merged
+cache, = (Path(os.environ["XDG_CACHE_HOME"]) / "omarchy/agent-usage").glob("hermes-scan-*.json")
+before = cache.stat().st_mtime_ns, cache.read_bytes()
+assert rendered(record) == merged
+assert before == (cache.stat().st_mtime_ns, cache.read_bytes())
+PY
+pass "Hermes supplements only device usage and shares one forced scan across provider collectors"
 
 # ------------------------------------------- Claude Code sent to Model Studio
 

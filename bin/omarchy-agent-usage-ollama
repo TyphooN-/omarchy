@@ -28,6 +28,7 @@ from typing import Any
 # The shared collector plumbing ships with the agents panel.
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(os.environ["OMARCHY_PATH"], "shell", "plugins", "agents"))
+from hermes_usage import harness_match, harness_rows, harness_sources  # noqa: E402
 from collectors import (  # noqa: E402
   HttpError,
   LimitsCache,
@@ -131,25 +132,25 @@ def scan_sessions(model_prefix: str, reuse: bool = True) -> tuple[dict[str, Any]
   # daemon's cloud-tagged models, a model_providers entry named
   # `ollama-cloud`, or one whose base_url is ollama.com.
   routed_rows, routed_complete = scan_routed(AGENT_ID, reuse)
-  for row in pi_rows + db_rows + routed_rows:
+  hermes_rows, hermes_complete = harness_rows(AGENT_ID)
+  for row in pi_rows + db_rows + routed_rows + hermes_rows:
     model = model_name(row.model)
     if model_prefix and not model.lower().startswith(model_prefix):
       continue
     stats.add_row(row, model)
-  return stats.snapshot_with_spend(), pi_complete and db_complete and routed_complete
+  return stats.snapshot_with_spend(), pi_complete and db_complete and routed_complete and hermes_complete
 
 
 def cached_scan(max_age_seconds: float, model_prefix: str) -> dict[str, Any]:
   # The digest covers every data path the scan reads: the pi/omp session
-  # roots, the opencode DB, Codex's home, and Claude Code's and MiniMax
-  # Code's sessions. A scan only answers for the model filter it applied, and
-  # the endpoints those were sent to.
+  # roots, the opencode DB, Codex's home, Claude Code and MiniMax Code
+  # sessions, and Hermes profiles. The filter and endpoints must match too.
   return shared_cached_scan(
     AGENT_ID,
-    [*pi_session_roots(), opencode_db(), *routed_sources()],
+    [*pi_session_roots(), opencode_db(), *routed_sources(), *harness_sources()],
     max_age_seconds,
     lambda: scan_sessions(model_prefix, reuse=max_age_seconds > 0),
-    match={"modelPrefix": model_prefix, **routed_match()},
+    match={"modelPrefix": model_prefix, **routed_match(), **harness_match()},
   )
 
 

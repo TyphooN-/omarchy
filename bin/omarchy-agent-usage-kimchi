@@ -26,13 +26,13 @@ from pathlib import Path
 # The shared collector plumbing ships with the agents panel.
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(os.environ["OMARCHY_PATH"], "shell", "plugins", "agents"))
+from hermes_usage import emit_with_hermes  # noqa: E402
 from collectors import (  # noqa: E402
   HttpError,
   LimitsCache,
   Stats,
   base_record,
   cached_scan,
-  emit,
   kimchi_sessions_root,
   open_json,
   opencode_db,
@@ -394,7 +394,7 @@ def main():
   record = base_record(AGENT_ID, AGENT_NAME, ready=signed_in or bool(stats.get("hasLocalStats")))
   record.update(billing)
   record.update(stats)
-  emit(record)
+  emit_with_hermes(record, args)
 
 
 if __name__ == "__main__":

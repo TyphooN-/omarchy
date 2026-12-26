@@ -24,6 +24,7 @@ from pathlib import Path
 # The shared collector plumbing ships with the agents panel.
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(os.environ["OMARCHY_PATH"], "shell", "plugins", "agents"))
+from hermes_usage import emit_with_hermes  # noqa: E402
 from collectors import (  # noqa: E402
   HttpError,
   LimitsCache,
@@ -31,7 +32,6 @@ from collectors import (  # noqa: E402
   base_record,
   cached_scan,
   data_home,
-  emit,
   number,
   obj,
   open_json,
@@ -314,7 +314,7 @@ def main():
   if limits["retryAdvised"]:
     record["retryAdvised"] = True
   record.update(stats)
-  emit(record, sort_keys=True)
+  emit_with_hermes(record, args, sort_keys=True)
   return 0
 
 

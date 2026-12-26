@@ -27,6 +27,7 @@ from pathlib import Path
 # The shared collector plumbing ships with the agents panel.
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(os.environ["OMARCHY_PATH"], "shell", "plugins", "agents"))
+from hermes_usage import emit_with_hermes  # noqa: E402
 from collectors import (  # noqa: E402
   LimitsCache,
   Stats,
@@ -38,7 +39,6 @@ from collectors import (  # noqa: E402
   codex_rollouts,
   codex_route_owner,
   codex_scan_match,
-  emit,
   find_command,
   jwt_claims,
   now_ms,
@@ -884,7 +884,7 @@ def main():
   if accounts:
     record["accountSwitch"] = registered[0]["switch"]
     record["accounts"] = accounts
-  emit(record)
+  emit_with_hermes(record, args)
 
 
 if __name__ == "__main__":

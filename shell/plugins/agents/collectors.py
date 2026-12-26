@@ -553,6 +553,40 @@ class Stats:
     }
 
 
+def merge_stats(base: dict[str, Any], extra: dict[str, Any]) -> dict[str, Any]:
+  """Add disjoint local stores, keeping account and limit fields intact."""
+  merged = dict(base)
+  for key in ("todayPrompts", "todaySessions", "todayTotalTokens", "totalPrompts", "totalSessions"):
+    merged[key] = number(base.get(key)) + number(extra.get(key))
+
+  combined = dict(base.get("todayTokensByModel") or {})
+  for model, count in (extra.get("todayTokensByModel") or {}).items():
+    combined[model] = number(combined.get(model)) + number(count)
+  merged["todayTokensByModel"] = combined
+
+  usage = {model: dict(bucket) for model, bucket in (base.get("modelUsage") or {}).items()}
+  for model, bucket in (extra.get("modelUsage") or {}).items():
+    target = usage.setdefault(model, empty_bucket())
+    for field, count in (bucket or {}).items():
+      target[field] = number(target.get(field)) + number(count)
+  merged["modelUsage"] = usage
+
+  by_date: dict[str, int] = {}
+  for source in (base.get("recentDays") or [], extra.get("recentDays") or []):
+    for day in source:
+      date = str((day or {}).get("date") or "")
+      if date:
+        by_date[date] = by_date.get(date, 0) + number((day or {}).get("messageCount"))
+  merged["recentDays"] = [{"date": date, "messageCount": by_date[date]} for date in sorted(by_date)]
+
+  # Sources overlap in time, so union dates rather than summing counts. A
+  # fallback that only knows a count still bounds the answer from below.
+  dates = set(base.get("activeDates") or []) | set(extra.get("activeDates") or [])
+  merged["activeDates"] = sorted(dates)
+  merged["activeDays"] = max(len(dates), number(base.get("activeDays")), number(extra.get("activeDays")))
+  return merged
+
+
 # -------------------------------------------------------------- scan cache
 
 
@@ -2977,7 +3011,8 @@ def _usage_refresh_started(now: float) -> float:
   return started if 0 < started <= now else now
 
 
-def _codex_refresh_started(now: float) -> float:
+def usage_refresh_started(now: float) -> float:
+  """The start of a current updater batch, or now for a standalone scan."""
   started = _usage_refresh_started(now)
   return started if now - CODEX_REFRESH_SECONDS <= started else now
 
@@ -3034,7 +3069,7 @@ def codex_rollouts(cache_file: Path | None, reuse: bool = True, native: bool = F
           found.append((str(path), path, stat_result))
     return found
 
-  started = _codex_refresh_started(time.time())
+  started = usage_refresh_started(time.time())
   # When a forced read last wrote the cache: every record in it was read
   # afresh since, replayed from that read or read since.
   forced_at: list[float | None] = [None]
