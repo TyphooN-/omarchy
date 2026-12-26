@@ -51,6 +51,13 @@ Exec=$test_tmp/opt/zen-browser-bin/zen-bin %u
 StartupWMClass=zen
 EOF
 
+# Waterfox's window class is neither the one it declares nor its command.
+cat >"$XDG_DATA_HOME/applications/waterfox.desktop" <<'EOF'
+[Desktop Entry]
+Exec=waterfox-g %u
+StartupWMClass=waterfox-default
+EOF
+
 cat >"$mock_bin/xdg-settings" <<'SH'
 #!/bin/bash
 [[ -z ${BROWSER:-} ]] || printf '%s\n' "$BROWSER" >"$OMARCHY_TEST_XDG_SETTINGS_BROWSER"
@@ -73,8 +80,10 @@ SH
 cp "$mock_bin/systemd-run" "$mock_bin/omarchy-launch-app"
 cat >"$mock_bin/omarchy-hyprland-focus-app" <<'SH'
 #!/bin/bash
-printf '%s\n' "$1" >"$OMARCHY_TEST_BROWSER_FOCUS"
+printf '%s\n' "$1" >>"$OMARCHY_TEST_BROWSER_FOCUS"
+[[ -z ${OMARCHY_TEST_WINDOW_CLASS:-} || $OMARCHY_TEST_WINDOW_CLASS =~ $1 ]]
 SH
+cp "$mock_bin/chromium" "$mock_bin/waterfox-g"
 chmod +x "$mock_bin"/*
 
 launch_log="$test_tmp/launch"
@@ -121,7 +130,7 @@ HOME="$test_home" PATH="$mock_bin:$ROOT/bin:$PATH" HYPRLAND_INSTANCE_SIGNATURE=t
   OMARCHY_TEST_BROWSER_LAUNCH="$launch_log" OMARCHY_TEST_BROWSER_FOCUS="$focus_log" \
   bash "$ROOT/bin/omarchy-launch-browser" "https://example.test/zen"
 
-grep -Fx '^zen$' "$focus_log" >/dev/null ||
+[[ $(<"$focus_log") == '^zen$' ]] ||
   fail "browser launcher focuses the window class the desktop entry declares"
 
 pass "browser launcher follows opened links to the browser workspace"
@@ -151,6 +160,22 @@ launch() {
     OMARCHY_TEST_BROWSER_FOCUS="$focus_log" OMARCHY_TEST_BROWSER_HELP="$help_log" \
     bash "$ROOT/bin/omarchy-launch-browser" "$@"
 }
+
+rm -f "$focus_log" "$launch_log"
+HYPRLAND_INSTANCE_SIGNATURE=test OMARCHY_TEST_DEFAULT_BROWSER=waterfox.desktop OMARCHY_TEST_WINDOW_CLASS=waterfox \
+  launch "https://example.test/waterfox"
+grep -F -- ' -- waterfox-g https://example.test/waterfox' "$launch_log" >/dev/null ||
+  fail "browser launcher passes the URL to the desktop entry's command"
+[[ $(<"$focus_log") == $'^waterfox-default$\n^waterfox-g.*$\n^waterfox$' ]] ||
+  fail "browser launcher tries the desktop ID last" "$(<"$focus_log")"
+
+rm -f "$focus_log"
+printf '[Desktop Entry]\nExec=waterfox-g %%u\n' >"$XDG_DATA_HOME/applications/org.example.Browser.desktop"
+HYPRLAND_INSTANCE_SIGNATURE=test OMARCHY_TEST_DEFAULT_BROWSER=org.example.Browser.desktop OMARCHY_TEST_WINDOW_CLASS=org.example.Browser \
+  launch "https://example.test/dots"
+[[ $(<"$focus_log") == $'^waterfox-g.*$\n^org\\.example\\.Browser$' ]] ||
+  fail "the desktop ID matches literally even without StartupWMClass" "$(<"$focus_log")"
+pass "browser launcher falls back to the exact desktop ID after class and command"
 
 launch "https://example.test/a--private-b"
 [[ ! -e $help_log ]] || fail "an ordinary launch doesn't probe the browser's flags"
