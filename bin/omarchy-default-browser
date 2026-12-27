@@ -10,64 +10,52 @@ if [[ ${1:-} == "--install" ]]; then
   shift
 fi
 
-if (($# == 0)); then
-  current_browser=$(omarchy-cmd-default-browser)
-  case "$current_browser" in
-  chromium.desktop) echo "chromium" ;;
-  google-chrome.desktop) echo "chrome" ;;
-  brave-browser.desktop) echo "brave" ;;
-  brave-origin.desktop) echo "brave-origin" ;;
-  microsoft-edge.desktop) echo "edge" ;;
-  firefox.desktop) echo "firefox" ;;
-  zen.desktop) echo "zen" ;;
-  *) echo "$current_browser" ;;
+# Keep the query, menu and installer on the same desktop-id mapping.
+curated_browser() {
+  case "$1" in
+  chromium | chromium.desktop) browser="chromium"; command="chromium"; desktop_id="chromium.desktop"; name="Chromium"; glyph= ;;
+  chrome | google-chrome.desktop | com.google.Chrome.desktop) browser="chrome"; command="google-chrome-stable"; desktop_id="google-chrome.desktop"; name="Chrome"; glyph=󰊯 ;;
+  brave | brave-browser.desktop) browser="brave"; command="brave"; desktop_id="brave-browser.desktop"; name="Brave"; glyph=󰖟 ;;
+  brave-origin | brave-origin.desktop) browser="brave-origin"; command="brave-origin"; desktop_id="brave-origin.desktop"; name="Brave Origin"; glyph=󰖟 ;;
+  edge | microsoft-edge.desktop) browser="edge"; command="microsoft-edge-stable"; desktop_id="microsoft-edge.desktop"; name="Edge"; glyph=󰇩 ;;
+  firefox | firefox.desktop) browser="firefox"; command="firefox"; desktop_id="firefox.desktop"; name="Firefox"; glyph=󰈹 ;;
+  zen | zen.desktop) browser="zen"; command="zen-browser"; desktop_id="zen.desktop"; name="Zen"; glyph=󰖟 ;;
+  *) return 1 ;;
   esac
+}
+
+# Menu commands run through bash -lc, which can reset OMARCHY_PATH.
+bin=${BASH_SOURCE[0]%/*}
+if (($# == 0)) || [[ $1 == "--menu" ]]; then
+  current=$("$bin/omarchy-cmd-default-browser")
+  if (($# == 0)); then
+    curated_browser "$current" && current=$browser
+    echo "$current"
+  else
+    "$bin/omarchy-browser-list" | while IFS=$'\t' read -r label id; do
+      curated_browser "$id" && continue
+      printf '%s\t%s\t%s\n' "$label" "$id" "$current"
+    done
+  fi
   exit 0
 fi
 
-# The menu offers desktop ids for every browser, including the curated ones.
-# Fold those back to the short names so installation, extension repair and
-# notifications keep their existing setup; only genuinely external browsers
-# take the generic branch below.
-case "$1" in
-chromium.desktop) set -- chromium ;;
-google-chrome.desktop | com.google.Chrome.desktop) set -- chrome ;;
-brave-browser.desktop) set -- brave ;;
-brave-origin.desktop) set -- brave-origin ;;
-microsoft-edge.desktop) set -- edge ;;
-firefox.desktop) set -- firefox ;;
-zen.desktop) set -- zen ;;
-esac
-
-case "$1" in
-chromium) browser="chromium"; command="chromium"; desktop_id="chromium.desktop"; name="Chromium"; glyph= ;;
-chrome) browser="chrome"; command="google-chrome-stable"; desktop_id="google-chrome.desktop"; name="Chrome"; glyph=󰊯 ;;
-brave) browser="brave"; command="brave"; desktop_id="brave-browser.desktop"; name="Brave"; glyph=󰖟 ;;
-brave-origin) browser="brave-origin"; command="brave-origin"; desktop_id="brave-origin.desktop"; name="Brave Origin"; glyph=󰖟 ;;
-edge) browser="edge"; command="microsoft-edge-stable"; desktop_id="microsoft-edge.desktop"; name="Edge"; glyph=󰇩 ;;
-firefox) browser="firefox"; command="firefox"; desktop_id="firefox.desktop"; name="Firefox"; glyph=󰈹 ;;
-zen) browser="zen"; command="zen-browser"; desktop_id="zen.desktop"; name="Zen"; glyph=󰖟 ;;
-*.desktop)
-  # Installed browsers Omarchy does not ship are selected by desktop id. The
-  # menu offers exactly the ids omarchy-browser-list finds, so anything else
-  # is a usage error rather than a silently broken handler. The helper next to
-  # this script is used because menu actions run through `bash -lc`, which
-  # resets OMARCHY_PATH to the installed tree.
-  browser=$1
+if ! curated_browser "$1"; then
+  # Recheck on selection: the desktop entry may have gone away since open.
   command=""
   desktop_id=$1
-  name=$("$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/omarchy-browser-list" | awk -F '\t' -v id="$1" '$2 == id { print $1; exit }')
   glyph=
-  [[ -n $name ]] || {
+  name=""
+  if [[ $desktop_id == *.desktop ]]; then
+    while IFS=$'\t' read -r label id; do
+      [[ $id == "$desktop_id" ]] && name=$label
+    done < <("$bin/omarchy-browser-list")
+  fi
+  if [[ -z $name ]]; then
     echo "Usage: omarchy-default-browser <chromium|chrome|brave|brave-origin|edge|firefox|zen|<installed desktop id>>" >&2
     exit 1
-  }
-  ;;
-*)
-  echo "Usage: omarchy-default-browser <chromium|chrome|brave|brave-origin|edge|firefox|zen|<installed desktop id>>" >&2
-  exit 1
-  ;;
-esac
+  fi
+fi
 
 if [[ -n $command ]] && omarchy-cmd-missing "$command"; then
   if [[ $installing == "false" ]]; then
@@ -90,5 +78,11 @@ fi
 # desktop-specific list would answer with omarchy-browser.desktop, so it must
 # only see mimeapps.list, where the browser itself is kept.
 env -u BROWSER XDG_CURRENT_DESKTOP= xdg-settings set default-web-browser "$desktop_id" || exit 1
+
+# A desktop-specific override can still win over the generic XDG setting.
+if [[ $("$bin/omarchy-cmd-default-browser") != "$desktop_id" ]]; then
+  echo "The active browser is not $desktop_id. Check desktop-specific MIME defaults." >&2
+  exit 1
+fi
 
 omarchy-notification-send -g $glyph "$(omarchy-i18n default.browserSet "$name")"

@@ -358,14 +358,10 @@ Item {
       volatile: true,
       actionFor: function(value) { return "omarchy-language " + Util.shellQuote(value) }
     },
-    // Browsers installed outside Omarchy's curated list still belong here:
-    // enumerate the real HTTPS handlers on every open, so a browser added
-    // since the shell started shows up without a restart.
+    // Keep the built-in install actions. Add other installed browsers on each
+    // open, using this checkout even if bash -lc resets OMARCHY_PATH.
     "browsers": {
-      // Provider scripts run through `bash -lc`, whose profile resets
-      // OMARCHY_PATH to the installed tree. Bake the shell's own path into the
-      // command so a dev-linked checkout lists and sets its own browsers.
-      script: "current=$(" + Util.shellQuote(root.omarchyPath + "/bin/omarchy-cmd-default-browser") + " 2>/dev/null); " + Util.shellQuote(root.omarchyPath + "/bin/omarchy-browser-list") + " 2>/dev/null | while IFS=$'\\t' read -r label value; do [[ -z $value ]] && continue; printf '%s\\t%s\\t%s\\n' \"$label\" \"$value\" \"$current\"; done",
+      script: Util.shellQuote(root.omarchyPath + "/bin/omarchy-default-browser") + " --menu",
       icon: "",
       volatile: true,
       actionFor: function(value) { return Util.shellQuote(root.omarchyPath + "/bin/omarchy-default-browser") + " " + Util.shellQuote(value) }

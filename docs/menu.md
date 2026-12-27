@@ -130,7 +130,8 @@ can point a submenu at an existing provider but cannot declare a new one:
   searching "danish" finds the row labeled "Dansk", without making "danish" a routable command). The row whose value equals `current` gets the ✓
   icon, and selection runs the spec's `actionFor(value)`. Row ids are
   `<menuId>.<slugify(value)>`, with a `-` appended on collision so two values
-  that slugify alike cannot silently drop a row.
+  that slugify alike cannot silently drop a row. The `browsers` provider adds only
+  installed desktop IDs not already covered by the built-in browser choices.
 
 A provider marked `volatile` re-runs every time its submenu is entered — a
 font installed since the shell started shows up without a restart — but not

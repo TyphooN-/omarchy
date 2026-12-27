@@ -153,7 +153,8 @@ chmod +x "$mock_bin"/*
 
 export HOME="$test_home"
 # The user's own XDG dirs would win over HOME; keep every write in the test home.
-export XDG_CONFIG_HOME="$test_home/.config" XDG_DATA_HOME="$test_home/.local/share"
+export XDG_CONFIG_HOME="$test_home/.config" XDG_CONFIG_DIRS="$test_tmp/etc"
+export XDG_DATA_HOME="$test_home/.local/share" XDG_DATA_DIRS="$test_tmp/system"
 export PATH="$mock_bin:$ROOT/bin:$PATH"
 export OMARCHY_PATH="$ROOT"
 export OMARCHY_TEST_INSTALLED_DIR="$installed_dir"
@@ -236,6 +237,7 @@ Exec=true %U
 MimeType=x-scheme-handler/http;x-scheme-handler/https;
 EOF
 
+cp "$XDG_DATA_HOME/applications/vivaldi-stable.desktop" "$XDG_DATA_HOME/applications/override.desktop"
 omarchy-default-browser vivaldi-stable.desktop
 [[ $(<"$browser_file") == "vivaldi-stable.desktop" ]] ||
   fail "an installed browser is set as the default by desktop id"
@@ -247,8 +249,19 @@ if omarchy-default-browser absent.desktop >/dev/null 2>&1; then
 fi
 pass "a browser outside Omarchy's list can be made the default by desktop id"
 
-# The menu passes desktop ids for every browser, including the curated ones.
-# Those must still take their short-name path, or extension repair is lost.
+# An effective desktop-specific override must not produce a success notice.
+printf '[Default Applications]\nx-scheme-handler/http=firefox.desktop;\n' >"$XDG_CONFIG_HOME/test-mimeapps.list"
+: >"$notification_log"
+for choice in override.desktop zen; do
+  if XDG_CURRENT_DESKTOP=Test omarchy-default-browser "$choice" >/dev/null 2>&1; then
+    fail "$choice must not report success while another browser overrides it"
+  fi
+  [[ ! -s $notification_log ]] || fail "a failed switch does not send a success notification"
+done
+rm "$XDG_CONFIG_HOME/test-mimeapps.list"
+pass "a higher-priority browser override is detected after setting the default"
+
+# Curated desktop ids must still take the short-name path for extension repair.
 : >"$setup_log"
 OMARCHY_TEST_BROWSER_EXTENSIONS_STALE=true omarchy-default-browser --install google-chrome.desktop
 grep -Fxq 'omarchy-install-browser-extensions:chrome' "$setup_log" ||
