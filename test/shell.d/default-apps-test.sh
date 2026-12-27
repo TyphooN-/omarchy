@@ -245,6 +245,48 @@ for entry in "${browser_cases[@]}"; do
 done
 pass "browser defaults install every missing browser before selection"
 
+# A browser Omarchy does not ship is still selectable by its desktop id, which
+# is what the menu's browser provider passes from the installed-handler list.
+cat >"$XDG_DATA_HOME/applications/vivaldi-stable.desktop" <<'EOF'
+[Desktop Entry]
+Name=Vivaldi
+Exec=true %U
+MimeType=x-scheme-handler/http;x-scheme-handler/https;
+EOF
+
+cp "$XDG_DATA_HOME/applications/vivaldi-stable.desktop" "$XDG_DATA_HOME/applications/override.desktop"
+omarchy-default-browser vivaldi-stable.desktop
+[[ $(<"$browser_file") == "vivaldi-stable.desktop" ]] ||
+  fail "an installed browser is set as the default by desktop id"
+[[ $(omarchy-default-browser) == "vivaldi-stable.desktop" ]] ||
+  fail "an external default is reported by its desktop id"
+
+if omarchy-default-browser absent.desktop >/dev/null 2>&1; then
+  fail "a desktop id that is not installed is refused"
+fi
+pass "a browser outside Omarchy's list can be made the default by desktop id"
+
+# An effective desktop-specific override must not produce a success notice.
+printf '[Default Applications]\nx-scheme-handler/http=firefox.desktop;\n' >"$XDG_CONFIG_HOME/test-mimeapps.list"
+: >"$notification_log"
+for choice in override.desktop zen; do
+  if XDG_CURRENT_DESKTOP=Test omarchy-default-browser "$choice" >/dev/null 2>&1; then
+    fail "$choice must not report success while another browser overrides it"
+  fi
+  [[ ! -s $notification_log ]] || fail "a failed switch does not send a success notification"
+done
+rm "$XDG_CONFIG_HOME/test-mimeapps.list"
+pass "a higher-priority browser override is detected after setting the default"
+
+# Curated desktop ids must still take the short-name path for extension repair.
+: >"$setup_log"
+OMARCHY_TEST_BROWSER_EXTENSIONS_STALE=true omarchy-default-browser --install google-chrome.desktop
+grep -Fxq 'omarchy-install-browser-extensions:chrome' "$setup_log" ||
+  fail "a curated browser chosen by desktop id still repairs its extensions" "$(cat "$setup_log")"
+[[ $(omarchy-default-browser) == "chrome" ]] ||
+  fail "a curated browser chosen by desktop id maps to its short name"
+pass "desktop ids for curated browsers keep their short-name setup"
+
 : >"$install_log"
 : >"$setup_log"
 rm -f "$installed_dir/chromium"

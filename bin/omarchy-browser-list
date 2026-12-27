@@ -1,0 +1,56 @@
+#!/bin/bash
+
+# omarchy:summary=List installed web browsers as Name and desktop id
+# omarchy:hidden=true
+
+set -euo pipefail
+
+IFS=: read -ra data_dirs <<<"${XDG_DATA_HOME:-$HOME/.local/share}:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+
+# As in omarchy-cmd-default-browser, the first entry wins even if broken.
+declare -A seen=()
+entries=()
+for data_dir in "${data_dirs[@]}"; do
+  [[ $data_dir == /* ]] || continue
+  for entry in "$data_dir"/applications/*.desktop; do
+    [[ -f $entry && -r $entry ]] || continue
+    id=${entry##*/}
+    [[ $id != "omarchy-browser.desktop" && -z ${seen[$id]:-} ]] || continue
+    seen[$id]=1
+    entries+=("$entry")
+  done
+done
+((${#entries[@]})) || exit 0
+
+# Scan once, not a pipeline per field per application on every menu open.
+# Only the main group describes the app; desktop actions have their own Exec.
+LC_ALL=C awk '
+  BEGINFILE { delete fields; main = 0 }
+  { sub(/\r$/, "") }
+  /^\[/ { main = ($0 == "[Desktop Entry]"); next }
+  main && /^(Name|Type|Exec|TryExec|MimeType|Categories|Hidden|NoDisplay)=/ {
+    sep = index($0, "=")
+    fields[substr($0, 1, sep - 1)] = substr($0, sep + 1)
+  }
+  ENDFILE {
+    mime = fields["MimeType"]
+    categories = fields["Categories"]
+    if (mime ~ /(^|[; ])x-scheme-handler\/http([; ]|$)/ &&
+        mime ~ /(^|[; ])x-scheme-handler\/https([; ]|$)/ &&
+        (!categories || categories ~ /(^|;)WebBrowser(;|$)/) &&
+        (!fields["Type"] || fields["Type"] == "Application") &&
+        fields["Hidden"] != "true" && fields["NoDisplay"] != "true") {
+      id = FILENAME
+      sub(/^.*\//, "", id)
+      name = fields["Name"]
+      cmd = fields["Exec"]
+      sub(/ .*/, "", cmd)
+      tryExec = fields["TryExec"]
+      if (name ~ /[^ ]/ && cmd != "" && id !~ /;/ && (name id cmd tryExec) !~ /[[:cntrl:]]/)
+        printf "%s\t%s\t%s\t%s\n", name, id, cmd, tryExec
+    }
+  }
+' "${entries[@]}" | while IFS=$'\t' read -r name id command try_exec; do
+  omarchy-cmd-present "$command" ${try_exec:+"$try_exec"} || continue
+  printf '%s\t%s\n' "$name" "$id"
+done | LC_ALL=C sort -t $'\t' -k2,2

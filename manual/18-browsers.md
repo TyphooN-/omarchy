@@ -10,7 +10,7 @@ If Chrome isn't your taste, you're not stuck with it. Under _Install > Browser_ 
 
 ## Making one the default
 
-Installing a browser doesn't promote it. To switch, go to _Setup > Defaults > Browser_ and pick one. The current default is marked with a check, and picking a browser you don't have yet installs it first.
+Installing a browser doesn't promote it. To switch, go to _Setup > Defaults > Browser_. The current default is marked with a check. Picking a browser Omarchy offers installs it if needed. Other installed browsers appear here too if they register as web browsers for both HTTP and HTTPS.
 
 From the terminal it's:
 

@@ -411,6 +411,14 @@ Item {
       icon: "\uf1ab",
       volatile: true,
       actionFor: function(value) { return "omarchy-language " + Util.shellQuote(value) }
+    },
+    // Keep the built-in install actions. Add other installed browsers on each
+    // open, using this checkout even if bash -lc resets OMARCHY_PATH.
+    "browsers": {
+      script: Util.shellQuote(root.omarchyPath + "/bin/omarchy-default-browser") + " --menu",
+      icon: "",
+      volatile: true,
+      actionFor: function(value) { return Util.shellQuote(root.omarchyPath + "/bin/omarchy-default-browser") + " " + Util.shellQuote(value) }
     }
   })
 
