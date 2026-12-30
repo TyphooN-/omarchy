@@ -547,14 +547,18 @@ export function parseAgentLine(format, line, ctx) {
       ctx.hermesText = (ctx.hermesText || '') + obj.text;
       ctx.emitDelta(obj.text);
     } else if (obj.type === 'tool_use') {
+      // The terminal result doesn't include narration before the tool.
+      ctx.hermesText = '';
       ctx.activity(obj.tool_call_id || obj.name, formatToolStatus(obj.name, obj.input));
     } else if (obj.type === 'tool_result') {
       ctx.activity(obj.tool_call_id || obj.name, '', { state: obj.is_error ? 'error' : 'done', durationMs: obj.duration_ms });
     } else if (obj.type === 'result') {
       ctx.hermesResult = { ok: obj.exit_code === 0 && !obj.error, id: obj.session_id };
       const sent = ctx.hermesText || '';
-      if (ctx.hermesResult.ok && typeof obj.text === 'string' && (!sent || (obj.replay_gap && obj.text.startsWith(sent)))) {
-        ctx.emitDelta(obj.text.slice(sent.length));
+      if (ctx.hermesResult.ok && typeof obj.text === 'string' && (!sent || obj.replay_gap)) {
+        const prefix = obj.text.startsWith(sent) ? sent : sent.replace(/^\n+/, '');
+        const rest = obj.text.startsWith(prefix) ? obj.text.slice(prefix.length) : '\n\n' + obj.text;
+        if (obj.text && rest) ctx.emitDelta(rest);
       }
     }
     return;

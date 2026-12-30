@@ -841,6 +841,17 @@ printf '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","c
       assert.equal(invalid.status, 400);
     }
     assert.equal(fs.readFileSync(hermesLog, 'utf8'), resetModel);
+    for (const [fragment, expected] of [['', 'Done.'], ['Do', 'Done.'], ['Done.', 'Done.'],
+                                       ['\n\nDo', '\n\nDone.'], ['Wait.', 'Wait.\n\nDone.']]) {
+      writeMockJsonl('hermes', [
+        { type: 'text', text: 'Checking. ' },
+        { type: 'tool_use', name: 'read_file', tool_call_id: 'h-2' },
+        { type: 'tool_result', name: 'read_file', tool_call_id: 'h-2', output: 'private' },
+        { type: 'text', text: fragment },
+        { type: 'result', text: 'Done.', session_id: 'h-tool', exit_code: 0, replay_gap: true },
+      ], hermesPrelude);
+      assert.equal(joinText(await collectTurn('hermes'), 'agent:delta'), 'Checking. ' + expected);
+    }
     writeMockJsonl('hermes', [{ type: 'text', text: 'Partial' }, { type: 'result', exit_code: 1, error: 'private diagnostic' }], hermesPrelude);
     const failed = await collectTurn('hermes');
     assert.equal(failed.at(-1).type, 'agent:error');
