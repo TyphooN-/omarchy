@@ -723,8 +723,8 @@ func TestTransferValidationRejectsMalformedStreams(t *testing.T) {
 	}
 }
 
-// startSession runs cmd until the test ends. A process that has just started
-// shows an empty environment for a moment, so it waits for that to fill in.
+// startSession runs cmd until the test ends. Before exec, /proc can still
+// show the test runner's nonempty environment and command line.
 func startSession(t *testing.T, cmd *exec.Cmd) {
 	t.Helper()
 	if err := cmd.Start(); err != nil {
@@ -734,13 +734,16 @@ func startSession(t *testing.T, cmd *exec.Cmd) {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 	})
+	proc := fmt.Sprintf("/proc/%d", cmd.Process.Pid)
 	for range 1000 {
-		if env, _ := os.ReadFile(fmt.Sprintf("/proc/%d/environ", cmd.Process.Pid)); len(env) > 0 {
+		args, _ := os.ReadFile(filepath.Join(proc, "cmdline"))
+		env, _ := os.ReadFile(filepath.Join(proc, "environ"))
+		if bytes.HasPrefix(args, []byte(cmd.Args[0]+"\x00")) && len(env) > 0 {
 			return
 		}
 		time.Sleep(time.Millisecond)
 	}
-	t.Fatal("the session's environment never showed up")
+	t.Fatalf("the command line and environment for %q never showed up", cmd.Args[0])
 }
 
 func TestTransferHomeInUseDetection(t *testing.T) {
