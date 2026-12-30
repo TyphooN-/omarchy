@@ -228,6 +228,19 @@ for entry in "${browser_cases[@]}"; do
 done
 pass "browser defaults install every missing browser before selection"
 
+twilight="$XDG_DATA_HOME/applications/zen-browser-twilight.desktop"
+printf '[Desktop Entry]\nName=Zen Twilight\nExec=true %%U\nMimeType=x-scheme-handler/http;x-scheme-handler/https;\n' >"$twilight"
+omarchy-default-browser zen
+[[ $(<"$browser_file") == zen.desktop ]] || fail "regular Zen wins when both builds are present"
+rm -f "$installed_dir/zen-browser"
+: >"$terminal_log"
+omarchy-default-browser zen
+[[ ! -s $terminal_log && $(<"$browser_file") == zen-browser-twilight.desktop ]] ||
+  fail "Zen uses installed Twilight instead of opening the installer"
+rm "$twilight"
+touch "$installed_dir/zen-browser"
+pass "Zen prefers the installed browser before offering to install one"
+
 # A browser Omarchy does not ship is still selectable by its desktop id, which
 # is what the menu's browser provider passes from the installed-handler list.
 cat >"$XDG_DATA_HOME/applications/vivaldi-stable.desktop" <<'EOF'
