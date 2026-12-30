@@ -20,10 +20,12 @@ if [[ ! -d $skills ]]; then
   exit 1
 fi
 
-dirs=(~/.agents/skills ~/.claude/skills ~/.codex/skills ~/.pi/agent/skills ~/.gemini/config/skills ~/.hermes/skills)
-for profile in ~/.hermes/profiles/*/; do
-  [[ -d $profile ]] && dirs+=("${profile%/}/skills")
-done
+dirs=(~/.agents/skills ~/.claude/skills ~/.codex/skills ~/.pi/agent/skills ~/.gemini/config/skills)
+# dev link and unlink run before PATH necessarily points at the selected tree.
+homes=$("$(dirname "$(realpath "${BASH_SOURCE[0]}")")/omarchy-agent-hermes-profile" --home --list)
+while IFS= read -r home; do
+  dirs+=("$home/skills")
+done <<<"$homes"
 
 for dir in "${dirs[@]}"; do
   mkdir -p "$dir"

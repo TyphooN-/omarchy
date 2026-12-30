@@ -266,10 +266,10 @@ if [[ $check_only != "true" ]] && omarchy-cmd-missing "$agent" && ! { [[ $agent 
   relaunch_env=()
   if [[ $agent == "hermes" ]]; then
     # The terminal doesn't inherit a custom home or the directory used by
-    # --continue. Keep both for the relaunch after installation.
+    # --continue. Setup also needs the explicit profile for Herdr and the skin.
     hermes_home=$(realpath -ms -- "${HERMES_HOME:-$HOME/.hermes}") || exit 1
     relaunch_env=(env "HERMES_HOME=$hermes_home")
-    installer=("${relaunch_env[@]}" omarchy-install-hermes-cli --now)
+    installer=("${relaunch_env[@]}" "OMARCHY_HERMES_PROFILE=$profile" omarchy-install-hermes-cli --now)
     [[ $continue_last == "true" && -z $launch_dir ]] && launch_args+=(--dir "$PWD")
   elif omarchy-install-ai-cli --package "$agent" &>/dev/null; then
     installer=(omarchy-install-ai-cli "$agent")

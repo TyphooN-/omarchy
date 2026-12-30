@@ -18,6 +18,14 @@ for agent in "$@"; do
   claude) target=claude dir=${CLAUDE_CONFIG_DIR:-$HOME/.claude} ;;
   codex) target=codex dir=${CODEX_HOME:-$HOME/.codex} ;;
   grok) target=grok dir=${GROK_HOME:-$HOME/.grok} ;;
+  hermes)
+    # Herdr writes a plugin and enables it in this profile's config only.
+    dir=$(omarchy-agent-hermes-profile --home -- "${OMARCHY_HERMES_PROFILE:-}") || continue
+    if ! HERMES_HOME="$dir" herdr integration install hermes >/dev/null; then
+      echo "Could not install the herdr integration for hermes" >&2
+    fi
+    continue
+    ;;
   copilot) target=copilot dir=$HOME/.copilot ;;
   qwen) target=qwen dir=$HOME/.qwen ;;
   opencode) target=opencode dir=$config/opencode ;;

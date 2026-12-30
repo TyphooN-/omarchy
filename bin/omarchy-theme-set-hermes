@@ -11,13 +11,9 @@ set -euo pipefail
 
 HERMES_SOURCE_PATH="$HOME/.local/state/omarchy/current/theme/hermes.yaml"
 HERMES_THEME_NAME_PATH="$HOME/.local/state/omarchy/current/theme.name"
-HERMES_HOME="${HERMES_HOME:-$HOME/.hermes}"
-HERMES_CONFIG_PATH="$HERMES_HOME/config.yaml"
 HERMES_SKIN_NAME="omarchy"
 # The command the readiness probe vets, rather than whichever hermes is on PATH.
 HERMES_COMMAND="$HOME/.local/bin/hermes"
-# Written by the desktop app once the runtime its first launch provisions is in.
-HERMES_BOOTSTRAP_MARKER="$HERMES_HOME/hermes-agent/.hermes-bootstrap-complete"
 HERMES_ACTIVATE=0
 HERMES_WAIT=0
 HERMES_WAIT_LIMIT=$((30 * 60))
@@ -71,11 +67,20 @@ if [[ ! -f $HERMES_SOURCE_PATH ]]; then
   fi
 fi
 
+# Profiles have their own configs and skins, but share one runtime at the root.
+root=$(omarchy-agent-hermes-profile --home default)
+active=$(omarchy-agent-hermes-profile -- "${OMARCHY_HERMES_PROFILE:-}" 2>/dev/null || true)
+active_home=""
+if [[ -n $active ]]; then
+  active_home=$(omarchy-agent-hermes-profile --home -- "$active")
+fi
+
 # The first launch takes minutes and may be abandoned; the readiness probe
 # would start Hermes to answer, so poll for the marker instead.
 if (( HERMES_WAIT == 1 )); then
   waited=0
-  until [[ -f $HERMES_BOOTSTRAP_MARKER && -f $HERMES_CONFIG_PATH ]]; do
+  [[ -n $active_home ]] || { note "The selected Hermes profile is unavailable."; exit 0; }
+  until [[ -f $root/hermes-agent/.hermes-bootstrap-complete && -f $active_home/config.yaml ]]; do
     if (( waited >= HERMES_WAIT_LIMIT )); then
       echo "Hermes did not finish setting up within $((HERMES_WAIT_LIMIT / 60)) minutes; run omarchy-theme-set-hermes --activate once it has." >&2
       exit 0
@@ -88,7 +93,7 @@ fi
 
 # Provisioning creates ~/.hermes on every machine for the Omarchy skill; the
 # config is what Hermes writes once it has actually run.
-if [[ ! -f $HERMES_CONFIG_PATH ]]; then
+if [[ ! -f $root/config.yaml && ! -d $root/profiles ]]; then
   note "Hermes is not set up yet; launch it once, then run omarchy-theme-set-hermes --activate."
   exit 0
 fi
@@ -150,35 +155,19 @@ publish_skin() {
 # A profile is a Hermes home of its own; existing ones get the skin, none are
 # made, and one that cannot take it does not cost the others.
 publish_skin_everywhere() {
-  local profile
-
-  publish_skin "$HERMES_HOME/skins" || {
-    echo "Could not publish the Hermes skin to $HERMES_HOME/skins." >&2
-    return 1
-  }
-
-  for profile in "$HERMES_HOME"/profiles/*/; do
-    [[ -d $profile ]] || continue
-    publish_skin "${profile%/}/skins" || note "Could not publish the skin to the Hermes profile $(basename "$profile")."
-  done
+  local home homes
+  homes=$(omarchy-agent-hermes-profile --home --list) || return 1
+  while IFS= read -r home; do
+    [[ $home != "$root" || -f $root/config.yaml ]] || continue
+    if ! publish_skin "$home/skins"; then
+      note "Could not publish the Hermes skin to $home/skins."
+      [[ $home != "$active_home" ]] || return 1
+    fi
+  done <<<"$homes"
 }
 
 publish_skin_everywhere
-
-# Hermes reads the config of the profile named in active_profile; the profile
-# exists once its directory does, with or without a config of its own.
-active_config_path() {
-  local profile
-
-  profile=$(cat "$HERMES_HOME/active_profile" 2>/dev/null || true)
-  profile=${profile,,}
-
-  if [[ -n $profile && $profile != "default" && -d $HERMES_HOME/profiles/$profile ]]; then
-    echo "$HERMES_HOME/profiles/$profile/config.yaml"
-  else
-    echo "$HERMES_CONFIG_PATH"
-  fi
-}
+[[ -n $active_home && -f $active_home/config.yaml ]] || exit 0
 
 # A theme switch finishes the hand-over only for the app Omarchy installed, and
 # only Hermes' default is ever replaced, so a config plainly naming another skin
@@ -186,7 +175,7 @@ active_config_path() {
 if (( HERMES_ACTIVATE == 0 )); then
   omarchy-pkg-present hermes-desktop || exit 0
 
-  skin_line=$(grep -m1 -x '  skin: .*' "$(active_config_path)" 2>/dev/null || true)
+  skin_line=$(grep -m1 -x '  skin: .*' "$active_home/config.yaml" 2>/dev/null || true)
   case "${skin_line#  skin: }" in
     "" | default | null | true | false | *[!A-Za-z0-9_-]*) ;;
     *) exit 0 ;;
@@ -203,7 +192,7 @@ fi
 
 # Only Hermes' own default is replaced, so a skin chosen in Hermes stays; an
 # answer that did not come is not a default.
-if ! current_skin=$(timeout 15 "$HERMES_COMMAND" config get display.skin 2>/dev/null); then
+if ! current_skin=$(timeout 15 "$HERMES_COMMAND" --profile "$active" config get display.skin 2>/dev/null); then
   note "Hermes did not say which skin it is on, so the Omarchy skin is published but not active."
   exit 0
 fi
@@ -215,7 +204,7 @@ fi
 
 # Hermes' own writer: it updates the active profile's config and touches the
 # skin file so a running gateway broadcasts the change. A refusal is cosmetic.
-if ! timeout 30 "$HERMES_COMMAND" config set display.skin "$HERMES_SKIN_NAME" >/dev/null 2>&1; then
+if ! timeout 30 "$HERMES_COMMAND" --profile "$active" config set display.skin "$HERMES_SKIN_NAME" >/dev/null 2>&1; then
   note "Hermes refused to switch skins, so the Omarchy skin is published but not active."
   exit 0
 fi

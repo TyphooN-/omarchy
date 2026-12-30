@@ -3,12 +3,14 @@
 set -euo pipefail
 
 source "$(dirname "$0")/base-test.sh"
+unset HERMES_HOME
 
 test_tmp=$(mktemp -d)
 trap 'rm -rf "$test_tmp"' EXIT
 
 mock_bin="$test_tmp/bin"
 mkdir -p "$mock_bin" "$test_tmp/home" "$test_tmp/home/.hermes/profiles/james"
+touch "$test_tmp/home/.hermes/profiles/james/config.yaml"
 
 for command in xdg-user-dirs-update xdg-settings xdg-mime; do
   printf '#!/bin/bash\nprintf "%%s %%s\\n" "${0##*/}" "$*" >>"$TEST_COMMAND_LOG"\n' >"$mock_bin/$command"
@@ -42,6 +44,14 @@ for skill in omarchy omarchy-diagnose-crash; do
 done
 
 pass "omarchy-provision-user provisions Antigravity and Hermes skills"
+
+custom="$test_tmp/custom root"
+mkdir -p "$custom/profiles/real" "$custom/profiles/old" "$custom/profiles/.deleted" "$custom/profiles/ghost/logs"
+touch "$custom/profiles/real/SOUL.md" "$custom/profiles/old/config.yaml" "$custom/profiles/.deleted/old"
+HOME="$test_tmp/other" HERMES_HOME="$custom/profiles/real" "$ROOT/bin/omarchy-agent-skills-link" "$ROOT"
+[[ -L $custom/skills/omarchy && -L $custom/profiles/real/skills/omarchy ]] || fail "links skills in a custom Hermes root and its profiles"
+[[ ! -e $custom/profiles/old/skills && ! -e $custom/profiles/ghost/skills && ! -e $test_tmp/other/.hermes ]] || fail "does not provision ghost or deleted profiles or a second Hermes root"
+pass "Hermes skills follow the runtime root without reviving removed profiles"
 
 grep -qxF "xdg-mime default google-chrome.desktop text/html x-scheme-handler/http x-scheme-handler/https x-scheme-handler/about x-scheme-handler/unknown" "$TEST_COMMAND_LOG" ||
   fail "omarchy-provision-user sets the default browser via xdg-mime" "$(cat "$TEST_COMMAND_LOG")"

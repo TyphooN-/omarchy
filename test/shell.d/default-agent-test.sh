@@ -1565,7 +1565,7 @@ HERMES_HOME="$custom_home" OMARCHY_TEST_MISSING_COMMAND=hermes omarchy-agent --a
   cd "$test_home"
   cat >"$mock_bin/omarchy-install-hermes-cli" <<'SH'
 #!/bin/bash
-[[ $1 == --now && $HERMES_HOME == "$HOME/custom home" ]]
+[[ $1 == --now && $HERMES_HOME == "$HOME/custom home" && $OMARCHY_HERMES_PROFILE == work ]]
 SH
   chmod +x "$mock_bin/omarchy-install-hermes-cli"
   bash -c "$(tr '\0' ' ' <"$terminal_log")"

@@ -31,6 +31,7 @@ mode=${1:-}
 
 # Keep the runtime at the root even when invoked from a Hermes profile.
 HERMES_HOME=$(realpath -ms -- "${HERMES_HOME:-$HOME/.hermes}")
+requested_home=$HERMES_HOME
 home_parent=$(dirname -- "$HERMES_HOME")
 if [[ ${home_parent##*/} == [Pp][Rr][Oo][Ff][Ii][Ll][Ee][Ss] ]]; then
   HERMES_HOME=$(dirname -- "$home_parent")
@@ -417,7 +418,12 @@ settle_path || exit 1
 # Only a running Hermes can be told which skin to show; a unit outlives this
 # terminal and reports to the journal.
 if [[ $set_up == "true" ]]; then
+  # A retry can finish seeding the app after the runtime is already there.
+  # Honor the launcher's profile, never on a check or command repair.
+  HERMES_HOME="$requested_home" omarchy-agent-integrate-herdr hermes
+
   echo "Matching Hermes to the current theme once it is set up..."
   systemctl --user stop omarchy-hermes-theme.service 2>/dev/null || true
-  systemd-run --user --quiet --collect --unit=omarchy-hermes-theme omarchy-theme-set-hermes --wait
+  systemd-run --user --quiet --collect --unit=omarchy-hermes-theme --setenv="HERMES_HOME=$requested_home" \
+    --setenv="OMARCHY_HERMES_PROFILE=${OMARCHY_HERMES_PROFILE:-}" omarchy-theme-set-hermes --wait
 fi

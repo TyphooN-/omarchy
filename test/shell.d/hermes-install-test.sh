@@ -87,6 +87,8 @@ if setup --now >/dev/null 2>&1; then fail "a directory in a command's place is r
 rmdir "$HOME/.local/bin/hermes-acp"
 pass "a setup that stops leaves the user's own command in place"
 
+printf '#!/bin/bash\nprintf "%%s\\n" "$*" >>"$HOME/herdr-called"\n' >"$test_tmp/bin/omarchy-agent-integrate-herdr"
+chmod +x "$test_tmp/bin/omarchy-agent-integrate-herdr"
 output=$(setup --now 2>&1) || fail "setup succeeds" "$output"
 setup --check || fail "a finished setup is ready"
 [[ -x $runtime/apps/desktop/release/linux-unpacked/Hermes ]] || fail "setup seeds the packaged app"
@@ -99,8 +101,39 @@ output=$(setup --now 2>&1) || fail "a broken command is repaired" "$output"
 setup --check || fail "a repaired command is ready"
 [[ $(cat "$HOME/runs") == $'setup\nproducts\nproducts' ]] || fail "repair does not set Hermes up again"
 pass "a broken command is repaired without another setup"
+[[ -f $HOME/herdr-called && $(<"$HOME/herdr-called") == "hermes" ]] || fail "calls Herdr once on setup, not on checks or repair"
+rm "$test_tmp/bin/omarchy-agent-integrate-herdr"
 
 printf '#!/bin/bash\necho mine\n' >"$command"
 if TEST_UNEXPOSED=1 setup --now >/dev/null 2>&1; then fail "a command Hermes did not write is reported"; fi
 [[ $("$command") == "mine" ]] || fail "a command Hermes did not replace is put back"
 pass "a command Hermes did not replace is put back"
+
+# Publishing the palette and installing Herdr are different operations. Neither
+# should recreate deleted profiles or use the default in place of a named one.
+profiles="$HERMES_HOME/profiles"
+theme="$HOME/.local/state/omarchy/current/theme"
+mkdir -p "$profiles/work" "$profiles/old" "$profiles/.deleted" "$profiles/ghost/logs" "$theme"
+printf 'work\n' >"$HERMES_HOME/active_profile"
+printf 'display:\n  skin: personal\n' >"$profiles/work/config.yaml"
+touch "$profiles/old/config.yaml" "$profiles/.deleted/old"
+printf 'name: omarchy\ncolors:\n  foreground: "#ffffff"\n' >"$theme/hermes.yaml"
+omarchy-theme-set-hermes
+cmp -s "$theme/hermes.yaml" "$profiles/work/skins/omarchy.yaml" || fail "a configured profile gets the skin even without a root config"
+[[ ! -e $profiles/old/skins && ! -e $profiles/ghost/skins ]] || fail "skips retired and empty profiles"
+pass "Hermes theme sync respects live profiles without a default config"
+
+cat >"$test_tmp/bin/herdr" <<'SH'
+#!/bin/bash
+printf '%s:%s\n' "$HERMES_HOME" "$*" >>"$HOME/integrations"
+SH
+chmod +x "$test_tmp/bin/herdr"
+omarchy-agent-integrate-herdr hermes
+[[ $(<"$HOME/integrations") == "$profiles/work:integration install hermes" ]] || fail "Herdr uses the active Hermes profile"
+printf 'old\n' >"$HERMES_HOME/active_profile"
+omarchy-agent-integrate-herdr hermes 2>/dev/null
+[[ $(<"$HOME/integrations") == "$profiles/work:integration install hermes" ]] || fail "Herdr must not fall back from a deleted profile"
+: >"$HOME/integrations"
+OMARCHY_HERMES_PROFILE=default omarchy-agent-integrate-herdr hermes
+[[ $(<"$HOME/integrations") == "$HERMES_HOME:integration install hermes" ]] || fail "an explicit default overrides a sticky profile at install time"
+pass "Herdr integrates with the selected Hermes home only"
