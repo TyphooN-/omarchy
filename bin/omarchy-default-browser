@@ -59,7 +59,11 @@ if ! curated_browser "$1"; then
 fi
 
 if [[ -n $command ]] && omarchy-cmd-missing "$command"; then
-  if [[ $installing == "false" ]]; then
+  # Prefer an installed Twilight handler to a second Zen installation.
+  if [[ $1 == zen ]] && "$bin/omarchy-browser-list" | grep -q $'\tzen-browser-twilight[.]desktop$'; then
+    desktop_id="zen-browser-twilight.desktop"
+    name="Zen Twilight"
+  elif [[ $installing == "false" ]]; then
     exec omarchy-launch-floating-terminal-with-presentation omarchy-default-browser --install "$browser"
   else
     omarchy-install-browser "$browser" || exit 1
