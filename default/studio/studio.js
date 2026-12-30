@@ -30,13 +30,33 @@
   })();
 
   const modelsByAgent = new Map();
+  let hermesProfile = BOOT.initialProfile || '';
   let selectedModel = '';
   let preferredModel = BOOT.initialModel
     ? { agent: BOOT.initialAgent || '', model: BOOT.initialModel }
     : null;
 
+  function renderProfileSelect() {
+    const sel = $('profile-select');
+    const hermes = AGENTS.find(a => a.id === 'hermes');
+    sel.classList.toggle('hidden', selectedAgent !== 'hermes');
+    if (selectedAgent !== 'hermes') return;
+    hermesProfile ||= hermes.activeProfile;
+    sel.replaceChildren(...hermes.profiles.map(name => new Option(name, name)));
+    if (!hermes.profiles.includes(hermesProfile)) {
+      sel.prepend(new Option('Choose profile', ''));
+      hermesProfile = '';
+    }
+    sel.value = hermesProfile;
+    sel.title = `Hermes profile: ${hermesProfile || 'unavailable'}`;
+  }
+
+  function modelKey(agent) {
+    return agent === 'hermes' ? `vibes-model:hermes:${hermesProfile}` : `vibes-model:${agent}`;
+  }
+
   function savedModelFor(agent) {
-    try { return sessionStorage.getItem(`vibes-model:${agent}`) || ''; } catch { return ''; }
+    try { return sessionStorage.getItem(modelKey(agent)) || ''; } catch { return ''; }
   }
 
   function renderModelSelect(agent, entry, loading = false) {
@@ -51,8 +71,11 @@
       ? preferredModel.model
       : '';
     if (override) preferredModel = null;
-    if (override && !models.some(m => m.id === override)) {
-      models.unshift({ id: override, label: override });
+    const want = override || savedModelFor(agent);
+    // A custom Hermes model isn't in a server-side catalog. Keep it available
+    // when returning to this profile without offering it to other profiles.
+    if ((override || (agent === 'hermes' && want)) && !models.some(m => m.id === want)) {
+      models.unshift({ id: want, label: want });
     }
     const def = entry?.defaultModel || models[0]?.id || '';
     if (!models.length) {
@@ -62,11 +85,10 @@
       return;
     }
     sel.innerHTML = models.map(m => `<option value="${esc(m.id)}">${esc(m.label)}</option>`).join('');
-    const want = override || savedModelFor(agent);
     selectedModel = models.some(m => m.id === want) ? want : def;
     sel.value = selectedModel;
     if (override) {
-      try { sessionStorage.setItem(`vibes-model:${agent}`, selectedModel); } catch {}
+      try { sessionStorage.setItem(modelKey(agent), selectedModel); } catch {}
     }
     const chat = activeItem ? chatOf(activeItem) : null;
     sel.disabled = !AGENTS.length || Boolean(chat?.running);
@@ -108,8 +130,9 @@
     }
   }
 
-  function applyRequestedTarget(agent, model) {
+  function applyRequestedTarget(agent, model, profile) {
     if (agent && AGENTS.some(a => a.id === agent)) {
+      if (agent === 'hermes' && profile) hermesProfile = profile;
       preferredModel = model ? { agent, model } : null;
       selectedAgent = agent;
       try { sessionStorage.setItem('vibes-agent', selectedAgent); } catch {}
@@ -130,6 +153,7 @@
       badge.classList.remove('hidden');
       selectedAgent = '';
       selectedModel = '';
+      renderProfileSelect();
       return;
     }
     sel.classList.remove('hidden');
@@ -142,6 +166,7 @@
       `<option value="${esc(a.id)}">${esc(a.label)}</option>`
     ).join('');
     sel.value = selectedAgent;
+    renderProfileSelect();
     loadModelsForAgent(selectedAgent);
   }
 
@@ -479,14 +504,14 @@
     }).join('');
   }
 
-  async function dispatchPrompt(targetKey, { text, agent, model }) {
+  async function dispatchPrompt(targetKey, { text, agent, model, profile }) {
     const chat = chatOf(targetKey);
     const isNew = targetKey === '__new__';
     if (isNew) studio.starting?.();
     chat.running = true;
     if (targetKey === activeItem) studio.update();
     try {
-      await api('POST', '/api/vibe', { ...target(targetKey), prompt: text, agent, model });
+      await api('POST', '/api/vibe', { ...target(targetKey), prompt: text, agent, model, profile });
     } catch (err) {
       chat.running = false;
       chat.messages.push({ role: 'user', text });
@@ -500,6 +525,8 @@
 
   async function sendPrompt(explicitText) {
     if (!activeItem || !AGENTS.length) return;
+    if (selectedAgent === 'hermes' && !hermesProfile) return showToast('Choose a Hermes profile first');
+    if (selectedAgent === 'hermes' && !modelsByAgent.has('hermes')) return showToast('Waiting for Hermes models');
     const input = $('prompt-input');
     const typed = (explicitText ?? input.value).trim();
     if (!typed) return;
@@ -510,6 +537,7 @@
     }
     const chat = chatOf(activeItem);
     const entry = { text, agent: selectedAgent, model: selectedModel };
+    if (selectedAgent === 'hermes') entry.profile = hermesProfile;
     if (chat.running) {
       chat.queue.push(entry);
       renderQueue();
@@ -536,6 +564,7 @@
     const hasAgent = AGENTS.length > 0;
     const isNew = activeItem === '__new__';
     $('agent-select').disabled = !hasAgent || Boolean(chat?.running);
+    $('profile-select').disabled = !hasAgent || Boolean(chat?.running);
     if (hasAgent) $('agent-select').value = selectedAgent;
     const cachedEntry = modelsByAgent.get(selectedAgent);
     $('model-select').disabled = !hasAgent || !(cachedEntry?.models?.length) || Boolean(chat?.running);
@@ -694,11 +723,18 @@
   $('agent-select').addEventListener('change', e => {
     selectedAgent = e.target.value;
     try { sessionStorage.setItem('vibes-agent', selectedAgent); } catch {}
+    renderProfileSelect();
+    loadModelsForAgent(selectedAgent);
+  });
+  $('profile-select').addEventListener('change', e => {
+    hermesProfile = e.target.value;
+    preferredModel = null;
+    renderProfileSelect();
     loadModelsForAgent(selectedAgent);
   });
   $('model-select').addEventListener('change', e => {
     selectedModel = e.target.value;
-    try { sessionStorage.setItem(`vibes-model:${selectedAgent}`, selectedModel); } catch {}
+    try { sessionStorage.setItem(modelKey(selectedAgent), selectedModel); } catch {}
   });
   $('send-btn').addEventListener('click', () => sendPrompt());
   $('btn-undo').addEventListener('click', async () => {

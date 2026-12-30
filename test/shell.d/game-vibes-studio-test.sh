@@ -5,6 +5,7 @@ set -euo pipefail
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/base-test.sh"
 
 require_command node
+unset HERMES_HOME
 
 # Verify Game Vibes Studio's security isolation (one-time boot nonce, HttpOnly
 # cookie, Host/Origin/Sec-Fetch-Site checks, cross-origin games port, path
@@ -351,6 +352,7 @@ printf '{"event":"result","result":{"status":"SUCCESS","response":"Built Malibu 
     const t2 = boot2.body.match(/"token":"([0-9a-f]{64})"/)[1];
     const { ipcToken: ipc2 } = JSON.parse(fs.readFileSync(runtimePath, 'utf8'));
     const events = [];
+    let wrongRoot;
     let stopOtherResult = null;
     await new Promise((resolve, reject) => {
       const sse2 = http.request({
@@ -378,6 +380,9 @@ printf '{"event":"result","result":{"status":"SUCCESS","response":"Built Malibu 
         }, 100);
         // Opening another game via /ipc/open mid-build must NOT adopt/steal the __new__ turn.
         setTimeout(async () => {
+          wrongRoot = await req(u2.port, 'POST', '/ipc/open', {
+            Host: u2.host, 'X-Vibes-IPC': ipc2, 'Content-Type': 'application/json',
+          }, JSON.stringify({ agent: 'hermes', profile: 'default', hermesRoot: path.join(tmpHome, 'other') }));
           await req(u2.port, 'POST', '/ipc/open', {
             Host: u2.host, 'X-Vibes-IPC': ipc2, 'Content-Type': 'application/json',
           }, JSON.stringify({ open: 'demo-test' }));
@@ -393,6 +398,8 @@ printf '{"event":"result","result":{"status":"SUCCESS","response":"Built Malibu 
       setTimeout(() => reject(new Error('Timed out waiting for __new__ turn')), 5000);
     });
     assert.ok(events.some(e => e.type === 'open' && e.game === 'demo-test'), '/ipc/open opens the game asked for');
+    assert.equal(wrongRoot?.status, 409, 'a matching profile name from another Hermes home must open separately');
+    assert.ok(!events.some(e => e.type === 'open' && e.agent === 'hermes'), 'a different home must not switch this window');
     assert.equal(stopOtherResult?.stopped, false, '/ipc/open must not transfer __new__ turn onto an opened game');
     const addedEvents = events.filter(e => e.type === 'games' && Array.isArray(e.added) && e.added.includes('premature-test'));
     assert.equal(addedEvents.length, 1, 'premature-test should be added exactly once');
@@ -658,7 +665,7 @@ printf '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","c
     fs.rmSync(netHome, { recursive: true, force: true });
   }
 
-  // Streaming thinking, live tool-call drafting, and step completion across all 5 agents.
+  // Streaming thinking, live tool-call drafting, and step completion across agents.
   const streamBin = fs.mkdtempSync(path.join(os.tmpdir(), 'vibes-stream-bin-'));
   const claudeArgsFile = path.join(streamBin, 'claude-args.txt');
   const writeMockJsonl = (name, records, prelude = '') => {
@@ -711,6 +718,20 @@ printf '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","c
     { type: 'tool_use', sessionID: 'oc-1', part: { type: 'tool', callID: 'oc-t1', tool: 'edit', state: { status: 'completed', input: { file_path: 'index.html' } } } },
     { type: 'text', sessionID: 'oc-1', part: { type: 'text', text: 'Sound polished.' } },
   ]);
+  const workProfile = path.join(tmpHome, '.hermes/profiles/work');
+  fs.mkdirSync(workProfile, { recursive: true });
+  fs.writeFileSync(path.join(workProfile, 'config.yaml'), '');
+  fs.mkdirSync(path.join(tmpHome, '.hermes/profiles/ghost/logs'), { recursive: true });
+  const hermesLog = path.join(streamBin, 'hermes-args');
+  const hermesPrelude = `printf '%s\\n' "$@" > '${hermesLog}'\ncat > '${hermesLog}.input'\n`;
+  writeMockJsonl('hermes', [
+    { type: 'system', subtype: 'init', session_id: '' },
+    { type: 'tool_use', name: 'write_file', tool_call_id: 'h-1', input: { path: '/demo/index.html' } },
+    { type: 'tool_result', name: 'write_file', tool_call_id: 'h-1', output: 'private tool result', duration_ms: 42 },
+    { type: 'text', text: 'New ' },
+    { type: 'text', text: 'sky.' },
+    { type: 'result', exit_code: 0, session_id: 'h-final', text: 'New sky.' },
+  ], hermesPrelude);
   const srv5 = spawn(
     process.execPath,
     [path.join(root, 'default/games/vibes-server.mjs'), '--ready-file', '/dev/stdout', '--no-idle-exit'],
@@ -734,7 +755,7 @@ printf '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","c
     const h5 = { Host: u5.host, Cookie: c5, 'X-Vibes-Token': t5, 'Sec-Fetch-Site': 'same-origin' };
     const postH5 = { ...h5, Origin: r5.shellOrigin, 'Content-Type': 'application/json' };
 
-    const collectTurn = agent => new Promise((resolve, reject) => {
+    const collectTurn = (agent, model = '', profile = '') => new Promise((resolve, reject) => {
       const evs = [];
       const sse = http.request({ hostname: '127.0.0.1', port: u5.port, method: 'GET', path: '/api/events', headers: h5 }, res => {
         let b = '';
@@ -751,7 +772,7 @@ printf '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","c
           }
         });
         setTimeout(() => {
-          req(u5.port, 'POST', '/api/vibe', postH5, JSON.stringify({ game: 'demo-test', prompt: 'polish', agent }));
+          req(u5.port, 'POST', '/api/vibe', postH5, JSON.stringify({ game: 'demo-test', prompt: 'polish', agent, model, profile }));
         }, 80);
       });
       sse.on('error', () => {});
@@ -787,6 +808,48 @@ printf '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","c
     assert.equal(joinText(ocEvs, 'agent:thinking'), 'Checking audio synth');
     assert.equal(joinText(ocEvs, 'agent:delta'), 'Sound polished.');
     assert.ok(ocEvs.some(e => e.type === 'agent:activity' && e.label === 'Editing index.html' && e.state === 'done'));
+
+    assert.match(boot5.body, /"id":"hermes","label":"Hermes"/, 'offer an installed Hermes in Studio');
+    const inventory = JSON.parse((await req(u5.port, 'GET', '/api/agents', h5)).body);
+    assert.deepEqual(inventory.agents.find(a => a.id === 'hermes').profiles, ['default', 'work']);
+    const hermes = await collectTurn('hermes', 'lab/model');
+    assert.equal(joinText(hermes, 'agent:delta'), 'New sky.');
+    assert.ok(hermes.some(e => e.type === 'agent:activity' && e.id === 'h-1' && e.label === 'Writing index.html' && e.state === 'done' && e.durationMs === 42));
+    assert.ok(!JSON.stringify(hermes).includes('private tool result'));
+    assert.match(fs.readFileSync(hermesLog, 'utf8'), /--model=lab\/model\n/);
+    assert.match(fs.readFileSync(hermesLog + '.input', 'utf8'), /polish/);
+    fs.mkdirSync(path.join(tmpHome, '.hermes'), { recursive: true });
+    fs.writeFileSync(path.join(tmpHome, '.hermes/active_profile'), 'another');
+    writeMockJsonl('hermes', [
+      { type: 'text', text: 'More' },
+      { type: 'result', text: 'More stars.', session_id: 'h-next', exit_code: 0, replay_gap: true },
+    ], hermesPrelude);
+    assert.equal(joinText(await collectTurn('hermes', 'lab/model'), 'agent:delta'), 'More stars.');
+    const resumed = fs.readFileSync(hermesLog, 'utf8');
+    assert.match(resumed, /--profile\ndefault\n/);
+    assert.match(resumed, /--resume=h-final\n/);
+    assert.ok(!resumed.includes('--model='), 'the session already owns the model');
+    assert.equal(joinText(await collectTurn('hermes', 'lab/model', 'work'), 'agent:delta'), 'More stars.');
+    const switched = fs.readFileSync(hermesLog, 'utf8');
+    assert.match(switched, /--profile\nwork\n/);
+    assert.ok(!switched.includes('--resume='), 'never send one profile another profile’s session');
+    await collectTurn('hermes', '', 'work');
+    const resetModel = fs.readFileSync(hermesLog, 'utf8');
+    assert.ok(!resetModel.includes('--resume=') && !resetModel.includes('--model='), 'a new model needs a fresh session');
+    for (const profile of ['../work', 'ghost', '--list']) {
+      const invalid = await req(u5.port, 'POST', '/api/vibe', postH5, JSON.stringify({ game: 'demo-test', prompt: 'no', agent: 'hermes', profile }));
+      assert.equal(invalid.status, 400);
+    }
+    assert.equal(fs.readFileSync(hermesLog, 'utf8'), resetModel);
+    writeMockJsonl('hermes', [{ type: 'text', text: 'Partial' }, { type: 'result', exit_code: 1, error: 'private diagnostic' }], hermesPrelude);
+    const failed = await collectTurn('hermes');
+    assert.equal(failed.at(-1).type, 'agent:error');
+    assert.ok(!JSON.stringify(failed).includes('private diagnostic'));
+    writeMockJsonl('hermes', [{ type: 'text', text: 'Truncated' }], hermesPrelude);
+    assert.equal((await collectTurn('hermes')).at(-1).type, 'agent:error');
+    fs.unlinkSync(path.join(workProfile, 'config.yaml'));
+    const removed = await req(u5.port, 'POST', '/api/vibe', postH5, JSON.stringify({ game: 'demo-test', prompt: 'no', agent: 'hermes' }));
+    assert.equal(removed.status, 400, 'do not silently switch a removed profile');
   } finally {
     srv5.kill('SIGTERM');
     fs.rmSync(streamBin, { recursive: true, force: true });
@@ -823,6 +886,16 @@ pass "omarchy studio game opens New Game Studio"
 out=$(PATH="$make_tmp/bin:$PATH" "$ROOT/bin/omarchy-studio" --new --agent claude game)
 [[ $out == "launch:--new --agent claude" ]] || fail "omarchy studio --agent claude game: got '$out'"
 pass "omarchy studio --agent claude game pre-selects claude"
+
+out=$(PATH="$make_tmp/bin:$PATH" "$ROOT/bin/omarchy-studio" --new --agent hermes --model lab/model game)
+[[ $out == "launch:--new --agent hermes --model lab/model" ]] || fail "Hermes game should open in Studio, got '$out'"
+pass "omarchy studio game keeps the Hermes model selection"
+
+mkdir -p "$make_tmp/home/.hermes/profiles/work"
+touch "$make_tmp/home/.hermes/profiles/work/config.yaml"
+out=$(HOME="$make_tmp/home" PATH="$make_tmp/bin:$PATH" "$ROOT/bin/omarchy-studio" --new game --profile work)
+[[ $out == "launch:--new --agent hermes --profile work" ]] || fail "Game Vibes keeps the requested profile"
+pass "omarchy studio game opens a named Hermes profile without changing the active one"
 
 out=$(PATH="$make_tmp/bin:$PATH" "$ROOT/bin/omarchy-studio" --new --local-model qwen4-35b-a3b-gufo game)
 [[ $out == "launch:--new --agent local --model qwen4-35b-a3b-gufo" ]] || fail "omarchy studio --local-model game: got '$out'"

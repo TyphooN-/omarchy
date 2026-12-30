@@ -99,6 +99,7 @@ const SUPPORTED_AGENTS = [
   { id: 'agy', label: 'Antigravity', bin: 'agy' },
   { id: 'claude', label: 'Claude Code', bin: 'claude' },
   { id: 'codex', label: 'Codex', bin: 'codex' },
+  { id: 'hermes', label: 'Hermes', bin: 'hermes' },
   { id: 'opencode', label: 'OpenCode', bin: 'opencode' },
   { id: 'pi', label: 'Pi', bin: 'pi' },
 ];
@@ -195,12 +196,24 @@ function hasLocalModel(network = undefined) {
   return readLocalTextModels(network).length > 0;
 }
 
+export const hermesRoot = () => runOmarchy('omarchy-agent-hermes-profile', ['--home', 'default']);
+
+export function resolveHermesProfile(name = '') {
+  if (typeof name !== 'string') return '';
+  return runOmarchy('omarchy-agent-hermes-profile', ['--', name]);
+}
+
 export function listAvailableAgents(includeAgent = '', includeModel = '', network = undefined) {
   const list = [];
   for (const a of SUPPORTED_AGENTS) {
     if (!commandExists(a.bin)) continue;
     if (a.id === 'pi' && !hasPiConfigured()) continue;
-    list.push({ id: a.id, label: a.label });
+    const entry = { id: a.id, label: a.label };
+    if (a.id === 'hermes') {
+      entry.profiles = runOmarchy('omarchy-agent-hermes-profile', ['--list']).split('\n').filter(Boolean);
+      entry.activeProfile = resolveHermesProfile();
+    }
+    list.push(entry);
   }
   if (commandExists('pi') && (hasLocalModel(network) || (includeAgent === 'local' && Boolean(includeModel)))) {
     list.push({ id: 'local', label: 'Local Model' });
@@ -234,6 +247,8 @@ export function fetchModelsForAgent(agent, onChange) {
   if (modelCache.has(agent)) return modelCache.get(agent);
 
   const task = (async () => {
+    // Don't probe providers or copy credentials to discover the active profile's model.
+    if (agent === 'hermes') return [{ id: '', label: 'Profile default' }];
     if (agent === 'claude') {
       return [
         { id: 'fable', label: 'Fable' },
@@ -397,7 +412,7 @@ export function readDefaultModelForAgent(agent, models) {
 }
 
 // Build agent command and parse normalized streaming events across Omarchy's agents.
-export function buildAgentCommand(agent, prompt, sessionId, model, env) {
+export function buildAgentCommand(agent, prompt, sessionId, model, env, profile = '') {
   const safeModel = (typeof model === 'string' && MODEL_RE.test(model)) ? model : '';
 
   const applyAccountHome = (name, envVar) => {
@@ -426,6 +441,15 @@ export function buildAgentCommand(agent, prompt, sessionId, model, env) {
     if (sessionId) args.push('resume', sessionId);
     args.push('--', prompt);
     return { cmd: 'codex', args, env, format: 'codex' };
+  }
+  if (agent === 'hermes') {
+    profile ||= resolveHermesProfile();
+    if (!profile) return null;
+    delete env.HERMES_SESSION_SOURCE;
+    const args = ['--profile', profile, 'chat', '--cli', '--in=.', '--format', 'stream-json', '--query-file', '-'];
+    if (sessionId) args.push(`--resume=${sessionId}`);
+    else if (safeModel) args.push(`--model=${safeModel}`);
+    return { cmd: 'hermes', args, env, format: 'hermes', input: prompt, profile };
   }
   if (agent === 'opencode') {
     const args = ['run', '--format', 'json'];
@@ -511,7 +535,28 @@ function formatCodexFileChange(changes) {
 export function parseAgentLine(format, line, ctx) {
   let obj;
   try { obj = JSON.parse(line); } catch {
-    if (line.trim()) ctx.emitDelta(line + '\n');
+    if (format !== 'hermes' && line.trim()) ctx.emitDelta(line + '\n');
+    return;
+  }
+
+  if (format === 'hermes') {
+    // The gateway may only know the session id at the end. Only the result
+    // commits a turn, and its text normally repeats the deltas already shown.
+    if (!obj || ctx.hermesResult) return;
+    if (obj.type === 'text' && typeof obj.text === 'string') {
+      ctx.hermesText = (ctx.hermesText || '') + obj.text;
+      ctx.emitDelta(obj.text);
+    } else if (obj.type === 'tool_use') {
+      ctx.activity(obj.tool_call_id || obj.name, formatToolStatus(obj.name, obj.input));
+    } else if (obj.type === 'tool_result') {
+      ctx.activity(obj.tool_call_id || obj.name, '', { state: obj.is_error ? 'error' : 'done', durationMs: obj.duration_ms });
+    } else if (obj.type === 'result') {
+      ctx.hermesResult = { ok: obj.exit_code === 0 && !obj.error, id: obj.session_id };
+      const sent = ctx.hermesText || '';
+      if (ctx.hermesResult.ok && typeof obj.text === 'string' && (!sent || (obj.replay_gap && obj.text.startsWith(sent)))) {
+        ctx.emitDelta(obj.text.slice(sent.length));
+      }
+    }
     return;
   }
 

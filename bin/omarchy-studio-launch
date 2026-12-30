@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # omarchy:summary=Open a studio's window, or hand over to the one already open
-# omarchy:args=<id> <server> <item> <new> <agent> <model> <inside>
+# omarchy:args=<id> <server> <item> <new> <agent> <model> <inside> [hermes-profile]
 # omarchy:hidden=true
 
 # A studio is a local server (default/studio/server.mjs) behind Chrome --app.
@@ -11,7 +11,18 @@
 
 set -euo pipefail
 
-id=$1 server=$2 slug=$3 new=$4 agent=$5 model=$6 inside=$7
+id=$1 server=$2 slug=$3 new=$4 agent=$5 model=$6 inside=$7 profile=${8:-}
+if [[ -n $profile ]]; then
+  agent=${agent:-hermes}
+  if [[ $agent != "hermes" ]]; then
+    echo "--profile requires Hermes." >&2
+    exit 2
+  fi
+fi
+if [[ $agent == "hermes" ]]; then
+  # Resolve before handoff: a running server may have inherited another profile.
+  profile=$(omarchy-agent-hermes-profile -- "$profile")
+fi
 
 runtime_dir="${XDG_RUNTIME_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/run}"
 mkdir -p -m 700 "$runtime_dir"
@@ -19,8 +30,10 @@ runtime_file="$runtime_dir/omarchy-$id.json"
 if [[ -f $runtime_file && ! -L $runtime_file && -O $runtime_file ]]; then
   IFS=$'\t' read -r pid port ipc_token < <(jq -r '[.pid // "", .shellPort // "", .ipcToken // ""] | @tsv' "$runtime_file" 2>/dev/null) || true
   if [[ ${pid:-} =~ ^[0-9]+$ && ${port:-} =~ ^[0-9]+$ && -n ${ipc_token:-} ]] && kill -0 "$pid" 2>/dev/null; then
-    payload=$(jq -nc --arg open "$slug" --argjson new "$new" --arg agent "$agent" --arg model "$model" --argjson keepMode "$inside" \
-      '{$open, $new, $agent, $model, $keepMode}')
+    hermes_root=""
+    [[ $agent != "hermes" ]] || hermes_root=$(omarchy-agent-hermes-profile --home default)
+    payload=$(jq -nc --arg open "$slug" --argjson new "$new" --arg agent "$agent" --arg model "$model" --arg profile "$profile" --argjson keepMode "$inside" \
+      --arg hermesRoot "$hermes_root" '{$open, $new, $agent, $model, $profile, $hermesRoot, $keepMode}')
     if curl -fsS -m 2 -X POST "http://127.0.0.1:$port/ipc/open" \
       -H "Content-Type: application/json" \
       -H "X-Vibes-IPC: $ipc_token" \
@@ -39,6 +52,7 @@ server_args=(--ready-file "$ready_dir/ready")
 [[ -z $slug ]] || server_args+=(--open "$slug")
 [[ $new == "false" ]] || server_args+=(--new)
 [[ -z $agent ]] || server_args+=(--agent "$agent")
+[[ -z $profile ]] || server_args+=(--profile "$profile")
 [[ -z $model ]] || server_args+=(--model "$model")
 setsid node "$OMARCHY_PATH/default/$server" "${server_args[@]}" </dev/null >/dev/null 2>&1 &
 ready_json=$(timeout 5 cat "$ready_dir/ready" || true)

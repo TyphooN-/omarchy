@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # omarchy:summary=Open Game Vibes Studio, Omarchy's games and the ones made in ~/Games/vibes, in the current theme
-# omarchy:args=[--url] [--new] [--agent <id>] [--model <id>] [game]
+# omarchy:args=[--url] [--new] [--agent <id>] [--profile <hermes-profile>] [--model <id>] [game]
 # omarchy:examples=omarchy games vibes launch | omarchy games vibes launch snake | omarchy games vibes launch --new --agent claude
 
 # Game Vibes Studio runs a local server behind Chrome --app so the app can
@@ -14,6 +14,7 @@ set -euo pipefail
 print_url=""
 new_game=false
 agent=""
+profile=""
 model=""
 while (( $# > 0 )); do
   case "$1" in
@@ -27,6 +28,10 @@ while (( $# > 0 )); do
     ;;
   --agent)
     agent=${2:?--agent needs a value}
+    shift 2
+    ;;
+  --profile)
+    profile=${2:?--profile needs a value}
     shift 2
     ;;
   --model)
@@ -93,5 +98,5 @@ else
   # An agent inside Studio (OMARCHY_GAME_VIBES_STUDIO=1) never opens a second window.
   inside=false
   [[ ${OMARCHY_GAME_VIBES_STUDIO:-} == "1" ]] && inside=true
-  exec omarchy-studio-launch game-vibes games/vibes-server.mjs "$game" "$new_game" "$agent" "$model" "$inside"
+  exec omarchy-studio-launch game-vibes games/vibes-server.mjs "$game" "$new_game" "$agent" "$model" "$inside" ${profile:+"$profile"}
 fi

@@ -7,6 +7,7 @@ source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/theme-core.sh"
 
 require_command node
 require_command magick
+unset HERMES_HOME
 
 test_tmp=$(mktemp -d)
 trap 'rm -rf "$test_tmp"' EXIT
@@ -391,6 +392,14 @@ make_theme() { PATH="$test_tmp/bin:$PATH" "$ROOT/bin/omarchy-studio" theme --new
 make_theme --provider fireworks --model chosen 2>/dev/null && fail "an unsupported model is never silently discarded"
 [[ $(make_theme) == "studio:theme-studio studio/theme-server.mjs  true   false" ]] || fail "make theme opens Theme Studio"
 [[ $(make_theme --agent codex) == "studio:theme-studio studio/theme-server.mjs  true codex  false" ]] || fail "make theme pre-selects the agent"
+[[ $(DEFAULT_AGENT=hermes make_theme) == "studio:theme-studio "* ]] || fail "a Hermes default opens Theme Studio"
+[[ $(make_theme --agent hermes --model lab/model) == "studio:theme-studio studio/theme-server.mjs  true hermes lab/model false" ]] || fail "Theme Studio keeps the Hermes model selection"
+mkdir -p "$test_tmp/home/.hermes/profiles/work"
+touch "$test_tmp/home/.hermes/profiles/work/config.yaml"
+[[ $(HOME="$test_tmp/home" make_theme --profile work --model lab/model) == "studio:theme-studio studio/theme-server.mjs  true hermes lab/model false work" ]] || fail "Theme Studio pins the requested profile"
+for args in '--agent codex --profile work' '--agent hermes --profile missing' '--agent hermes --account work'; do
+  ! HOME="$test_tmp/home" make_theme $args 2>/dev/null || fail "rejects conflicting or missing Hermes profiles: $args"
+done
 [[ $(DEFAULT_AGENT=grok make_theme) == "agent:--pick"* ]] || fail "a default agent Theme Studio can't run makes the theme on its own"
 [[ $(make_theme --agent grok) == "agent:--agent grok"* ]] || fail "an agent Theme Studio can't run makes the theme on its own"
 [[ $(PATH="$test_tmp/bin:$PATH" HOME="$test_tmp/home" "$ROOT/bin/omarchy" studio theme tea-house) == "studio:theme-studio studio/theme-server.mjs tea-house false   false" ]] || fail "omarchy studio theme opens a theme by name"

@@ -12,7 +12,7 @@ import { spawn, execFile } from 'node:child_process';
 import {
   OMARCHY_PATH, OMARCHY_BIN, HOME, STATE_DIR, MODEL_RE, VALID_AGENT_IDS, modelCache,
   readCachedNetworkModels, fetchNetworkModelsStatus, readPalette, listAvailableAgents, getDefaultAgent,
-  fetchModelsForAgent, readDefaultModelForAgent, buildAgentCommand, formatToolStatus,
+  fetchModelsForAgent, readDefaultModelForAgent, buildAgentCommand, resolveHermesProfile, hermesRoot, formatToolStatus,
   extractPartialToolInput, formatToolProgress, parseAgentLine, getLocalModelWarmupRecipe,
 } from './agents.mjs';
 
@@ -30,10 +30,11 @@ let newField = '';
 let runtimeFile = '';
 let windowClass = '';
 
-// Parse CLI flags: --open <slug> --new --agent <id> --model <id> --ready-file <path> --no-idle-exit
+// Parse CLI flags: --open <slug> --new --agent <id> --profile <name> --model <id> --ready-file <path> --no-idle-exit
 let initialItem = '';
 let initialNew = false;
 let initialAgent = '';
+let initialProfile = '';
 let initialModel = '';
 let readyFile = '';
 let noIdleExit = false;
@@ -41,6 +42,7 @@ for (let i = 2; i < process.argv.length; i++) {
   if (process.argv[i] === '--open' && process.argv[i + 1]) initialItem = process.argv[++i];
   else if (process.argv[i] === '--new') initialNew = true;
   else if (process.argv[i] === '--agent' && process.argv[i + 1]) initialAgent = process.argv[++i];
+  else if (process.argv[i] === '--profile' && process.argv[i + 1]) initialProfile = process.argv[++i];
   else if (process.argv[i] === '--model' && process.argv[i + 1]) initialModel = process.argv[++i];
   else if (process.argv[i] === '--ready-file' && process.argv[i + 1]) readyFile = process.argv[++i];
   else if (process.argv[i] === '--no-idle-exit') noIdleExit = true;
@@ -277,7 +279,7 @@ function studioChildEnv() {
   };
 }
 
-function startTurn(targetKey, promptText, isNew, requestedAgent, requestedModel) {
+function startTurn(targetKey, promptText, isNew, requestedAgent, requestedModel, requestedProfile = '') {
   if (activeTurns.has(targetKey)) return { error: 'Agent is already running here' };
 
   const agent = (typeof requestedAgent === 'string' && VALID_AGENT_IDS.has(requestedAgent))
@@ -285,6 +287,21 @@ function startTurn(targetKey, promptText, isNew, requestedAgent, requestedModel)
     : getDefaultAgent();
   if (!agent) {
     return { error: 'No default agent configured. Pick an agent above or run: omarchy default agent <name>' };
+  }
+
+  // Hermes sessions belong to a profile and keep the model they started on.
+  // Check the selection before copying a game or snapshotting a theme.
+  let sess = sessions.get(targetKey);
+  if (requestedProfile && agent !== 'hermes') return { error: 'Profiles require Hermes.' };
+  let profile = '';
+  if (agent === 'hermes') {
+    profile = resolveHermesProfile(requestedProfile === '' ? sess?.profile : requestedProfile);
+    if (!profile) return { error: 'The selected Hermes profile is unavailable. Check hermes profile list.' };
+    if (requestedModel && !MODEL_RE.test(requestedModel)) return { error: 'Invalid Hermes model.' };
+    if (sess?.profile !== profile || sess.model !== requestedModel) sess = null;
+  }
+  if (sess?.agent !== agent || (sess.cwd && !fs.existsSync(sess.cwd))) {
+    sess = { agent, sessionId: null, cwd: null, profile, model: requestedModel };
   }
 
   let cwd = studio.root;
@@ -300,18 +317,13 @@ function startTurn(targetKey, promptText, isNew, requestedAgent, requestedModel)
     }
   }
 
-  let sess = sessions.get(targetKey) || { agent, sessionId: null, cwd: null };
-  if (sess.agent !== agent || (sess.cwd && !fs.existsSync(sess.cwd))) {
-    sess = { agent, sessionId: null, cwd: null };
-    sessions.set(targetKey, sess);
-  }
   // Keep a resumed session in the cwd where it started (e.g. a __new__
   // session adopted from the root), since agents like pi and claude scope
   // session lookup by project directory.
   if (sess.sessionId && sess.cwd) cwd = sess.cwd;
   const fullPrompt = studio.buildPrompt(targetKey, promptText, !sess.sessionId, isNew);
   const warmupRecipe = agent === 'local' ? getLocalModelWarmupRecipe(requestedModel) : null;
-  const initialSpec = warmupRecipe ? null : buildAgentCommand(agent, fullPrompt, sess.sessionId, requestedModel, studioChildEnv());
+  const initialSpec = warmupRecipe ? null : buildAgentCommand(agent, fullPrompt, sess.sessionId, requestedModel, studioChildEnv(), sess.profile);
   if (!warmupRecipe && !initialSpec) {
     if (agent === 'local') {
       const isNetwork = typeof requestedModel === 'string' && requestedModel.includes('/');
@@ -321,7 +333,7 @@ function startTurn(targetKey, promptText, isNew, requestedAgent, requestedModel)
           : 'Failed to configure local model. Check that a local or network model is available in the Agents panel.',
       };
     }
-    return { error: `Agent "${agent}" does not support streaming mode yet. Pick Antigravity, Claude Code, Codex, OpenCode, or Pi.` };
+    return { error: `Agent "${agent}" does not support streaming mode yet. Pick Antigravity, Claude Code, Codex, Hermes, OpenCode, or Pi.` };
   }
 
   const startedAt = Date.now();
@@ -332,8 +344,13 @@ function startTurn(targetKey, promptText, isNew, requestedAgent, requestedModel)
   if (copied) broadcastList();
 
   const launchAgentProc = spec => {
-    const proc = spawn(spec.cmd, spec.args, { cwd, env: spec.env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const proc = spawn(spec.cmd, spec.args, { cwd, env: spec.env, detached: true, stdio: [spec.input == null ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
     turn.proc = proc;
+    let inputFailed = false;
+    if (proc.stdin) {
+      proc.stdin.on('error', () => { inputFailed = true; });
+      proc.stdin.end(spec.input);
+    }
 
     let buf = '';
     let errBuf = '';
@@ -444,8 +461,9 @@ function startTurn(targetKey, promptText, isNew, requestedAgent, requestedModel)
       },
     };
 
+    proc.stdout.setEncoding('utf8');
     proc.stdout.on('data', chunk => {
-      buf += chunk.toString('utf8');
+      buf += chunk;
       let nl;
       while ((nl = buf.indexOf('\n')) !== -1) {
         const line = buf.slice(0, nl).trim();
@@ -469,6 +487,10 @@ function startTurn(targetKey, promptText, isNew, requestedAgent, requestedModel)
       if (errored) return;
       if (buf.trim()) parseAgentLine(spec.format, buf.trim(), ctx);
       ctx.finishActivities();
+      const hermesFailed = spec.format === 'hermes' && (code !== 0 || inputFailed || !ctx.hermesResult?.ok);
+      if (!turn.stopped && !hermesFailed && typeof ctx.hermesResult?.id === 'string' && ctx.hermesResult.id) {
+        ctx.setSession(ctx.hermesResult.id);
+      }
 
       // Re-scan before finishing so a newly created item is adopted and opened
       // once the agent finishes building it (never prematurely on template copy).
@@ -483,6 +505,8 @@ function startTurn(targetKey, promptText, isNew, requestedAgent, requestedModel)
 
       if (turn.stopped) {
         turnEvent('agent:done', turn, { ...(renamedFrom ? { from: renamedFrom } : {}), stopped: true, durationMs: Date.now() - startedAt });
+      } else if (hermesFailed) {
+        turnEvent('agent:error', turn, { ...(renamedFrom ? { from: renamedFrom } : {}), message: 'Hermes did not finish the turn. Check the profile and stream-json support in hermes chat --help.' });
       } else if (code !== 0 && !responseText.trim()) {
         const msg = errBuf.trim().split('\n').slice(-4).join('\n') || `${spec.cmd} exited with code ${code}`;
         turnEvent('agent:error', turn, { ...(renamedFrom ? { from: renamedFrom } : {}), message: msg });
@@ -742,8 +766,15 @@ const shellServer = http.createServer(async (req, res) => {
       const item = typeof body.open === 'string' && slugRe.test(body.open) ? body.open : '';
       const agent = typeof body.agent === 'string' && VALID_AGENT_IDS.has(body.agent) ? body.agent : '';
       const model = typeof body.model === 'string' && MODEL_RE.test(body.model) ? body.model : '';
+      // Profile names are only unique within one Hermes installation. Let the
+      // launcher start a separate window rather than adopting another home.
+      if (agent === 'hermes' && (!body.hermesRoot || body.hermesRoot !== hermesRoot())) {
+        return sendJson(res, 409, { error: 'Different Hermes home.' });
+      }
+      const profile = agent === 'hermes' ? resolveHermesProfile(body.profile) : '';
+      if (agent === 'hermes' && !profile) return sendJson(res, 400, { error: 'Hermes profile not found.' });
       const keepMode = Boolean(body.keepMode);
-      broadcast({ ...listEvent(), type: 'open', [studio.kind]: item, [newField]: Boolean(body.new), agent, model, keepMode, agents: listAvailableAgents(agent, model) });
+      broadcast({ ...listEvent(), type: 'open', [studio.kind]: item, [newField]: Boolean(body.new), agent, model, profile, keepMode, agents: listAvailableAgents(agent, model) });
       focusWindow();
       return sendJson(res, 200, { ok: true });
     } catch (err) {
@@ -788,6 +819,7 @@ const shellServer = http.createServer(async (req, res) => {
       initialItem,
       initialNew,
       initialAgent: safeInitialAgent,
+      initialProfile: safeInitialAgent === 'hermes' ? initialProfile : '',
       initialModel,
       agent: getDefaultAgent(),
       agents: listAvailableAgents(safeInitialAgent, initialModel, bootNetwork),
@@ -861,7 +893,7 @@ const shellServer = http.createServer(async (req, res) => {
     const requestedModel = typeof body.model === 'string' ? body.model : '';
     if (!prompt) return sendJson(res, 400, { error: 'Prompt is required' });
     if (!key) return sendJson(res, 400, { error: 'Invalid name' });
-    const result = startTurn(key, prompt, isNew, requestedAgent, requestedModel);
+    const result = startTurn(key, prompt, isNew, requestedAgent, requestedModel, body.profile);
     return sendJson(res, result.error ? 400 : 200, result);
   }
 

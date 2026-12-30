@@ -228,6 +228,7 @@
         <div class="agent-picker">
           <span>◆</span>
           <select id="agent-select" aria-label="Coding agent"></select>
+          <select id="profile-select" class="hidden" aria-label="Hermes profile"></select>
           <select id="model-select" aria-label="Model"></select>
           <span id="no-agent-badge" class="no-agent-badge hidden">No models available</span>
         </div>
@@ -267,7 +268,7 @@
     showing: () => true,
     update,
     palette: paintFrame,
-    needsModel: 'Theme Studio needs a local or network model, or a cloud coding agent (Antigravity, Claude Code, Codex, OpenCode, or Pi) to make themes.',
+    needsModel: 'Theme Studio needs a local or network model, or a coding agent (Antigravity, Claude Code, Codex, Hermes, OpenCode, or Pi) to make themes.',
     newHint: 'Describe the look you want…',
     editHint: 'Warmer, calmer, more contrast, other wallpapers…',
     sendLabel: 'Send ↵',
@@ -691,8 +692,8 @@
       THEMES = ev.themes;
       AGENTS = ev.agents;
       modelsByAgent.clear();
-      populateAgentSelect();
-      applyRequestedTarget(ev.agent, ev.model);
+      if (!(ev.agent && AGENTS.some(a => a.id === ev.agent))) populateAgentSelect();
+      applyRequestedTarget(ev.agent, ev.model, ev.profile);
       if (ev.newTheme || ev.theme) openTheme(ev.newTheme ? '__new__' : ev.theme);
     } else {
       handleStudioEvent(ev);

@@ -1,22 +1,23 @@
 #!/bin/bash
 
 # omarchy:summary=Make a theme or a game with an agent, watching it take shape beside the chat
-# omarchy:args=[--new] [--agent <id> | --provider <id> | --local-model <model>] [--account <id>] [--model <id>] <theme|game> [name]
-# omarchy:examples=omarchy studio theme | omarchy studio game snake | omarchy studio theme --new --agent claude
+# omarchy:args=[--new] [--agent <id> | --provider <id> | --local-model <model>] [--account <id> | --profile <hermes-profile>] [--model <id>] <theme|game> [name]
+# omarchy:examples=omarchy studio theme | omarchy studio game snake | omarchy studio theme --new --agent claude | omarchy studio game --new --profile work
 
 set -euo pipefail
 
-kind="" name="" new=false agent="" provider="" account="" model=""
+kind="" name="" new=false agent="" provider="" account="" model="" profile=""
 while (( $# > 0 )); do
   case "$1" in
   --new) new=true ;;
-  --agent | --provider | --local-model | --account | --model)
+  --agent | --provider | --local-model | --account | --model | --profile)
     value=${2:?$1 needs a value}
     case "$1" in
     --agent) agent=$value ;;
     --provider) provider=$value ;;
     --local-model) agent=local model=$value ;;
     --account) account=$value ;;
+    --profile) profile=$value ;;
     --model) model=$value ;;
     esac
     shift
@@ -40,7 +41,7 @@ game)
   launch_dir="$HOME/Games/vibes"
   ;;
 *)
-  echo "Usage: omarchy studio [--new] [--agent <id> | --provider <id> | --local-model <model>] [--account <id>] [--model <id>] <theme|game> [name]" >&2
+  echo "Usage: omarchy studio [--new] [--agent <id> | --provider <id> | --local-model <model>] [--account <id> | --profile <hermes-profile>] [--model <id>] <theme|game> [name]" >&2
   exit 1
   ;;
 esac
@@ -48,11 +49,24 @@ esac
 # An account named on its own is one of the default agent's.
 [[ -z $account || -n $agent$provider ]] || agent=$(omarchy-default-agent)
 
+if [[ -n $profile ]]; then
+  agent=${agent:-hermes}
+  if [[ $agent != "hermes" || -n $provider ]]; then
+    echo "--profile selects a Hermes profile, not another agent or provider." >&2
+    exit 2
+  fi
+  profile=$(omarchy-agent-hermes-profile -- "$profile")
+fi
+if [[ $agent == "hermes" && -n $account ]]; then
+  echo "Hermes uses --profile, not --account." >&2
+  exit 2
+fi
+
 # The studios stream these agents directly. Any other gets making something new
 # as a prompt. Game Vibes opens whatever the default agent is.
 runner=$agent
 [[ -n $runner || $new == "false" || $kind == "game" ]] || runner=$(omarchy-default-agent)
-if [[ -n $provider || ! $runner =~ ^(agy|claude|codex|opencode|pi|local|)$ ]]; then
+if [[ -n $provider || ! $runner =~ ^(agy|claude|codex|hermes|opencode|pi|local|)$ ]]; then
   if [[ $new == "false" ]]; then
     echo "The $kind studio can't run ${provider:-$runner}" >&2
     exit 1
@@ -88,7 +102,7 @@ fi
 
 if [[ $kind == "game" ]]; then
   [[ $new == "false" ]] || set -- --new
-  exec omarchy-games-vibes-launch "$@" ${agent:+--agent "$agent"} ${model:+--model "$model"} ${name:+"$name"}
+  exec omarchy-games-vibes-launch "$@" ${agent:+--agent "$agent"} ${profile:+--profile "$profile"} ${model:+--model "$model"} ${name:+"$name"}
 fi
 
-exec omarchy-studio-launch theme-studio studio/theme-server.mjs "$name" "$new" "$agent" "$model" false
+exec omarchy-studio-launch theme-studio studio/theme-server.mjs "$name" "$new" "$agent" "$model" false ${profile:+"$profile"}
