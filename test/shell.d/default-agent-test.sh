@@ -705,6 +705,8 @@ gui_notify_log="$test_tmp/gui-notify"
 gui_focus_log="$test_tmp/gui-focus"
 gui_bin="$test_tmp/gui-bin"
 mkdir -p "$gui_state/omarchy/agents" "$gui_data/applications" "$gui_bin"
+printf '[Desktop Entry]\nName=Hermes\n' >"$gui_data/applications/hermes-desktop.desktop"
+[[ $(XDG_DATA_HOME="$gui_data" omarchy-agent-app-id hermes) == "hermes-desktop" ]] || fail "finds the packaged Hermes app"
 
 cat >"$gui_bin/omarchy-launch-app" <<SH
 #!/bin/bash

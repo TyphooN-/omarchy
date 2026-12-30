@@ -10,6 +10,7 @@ claude) id="com.anthropic.Claude" ;;
 codex) id="chatgpt" ;;
 cursor | cursor-agent) id="cursor" ;;
 grok) id="grok-bot" ;;
+hermes) id="hermes-desktop" ;;
 opencode) id="ai.opencode.desktop" ;;
 *) exit 1 ;;
 esac
