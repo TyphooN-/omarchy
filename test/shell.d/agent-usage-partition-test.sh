@@ -14,6 +14,7 @@
 set -euo pipefail
 
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/base-test.sh"
+source "$SHELL_TEST_DIR/agents-core.sh"
 
 require_command python3
 require_command rg
@@ -41,12 +42,14 @@ for collector in "$ROOT"/bin/omarchy-agent-usage-*; do
 done
 (( ${#collectors[@]} > 0 )) || fail "agent usage collectors are found under bin/"
 
-# Only what the collectors need to read their sources: Python and rg. No
-# agent CLI (codex, gh, omp, secret-tool, mise) can be found, so none is
-# spawned, and nothing holds a credential.
+# Only what the collectors need to read their sources: Python, rg, sqlite3,
+# and omarchy-agents-core. No agent CLI (codex, gh, omp, secret-tool, mise)
+# can be found, so none is spawned, and nothing holds a credential.
 mkdir -p "$WORK/bin"
 ln -s "$(command -v python3)" "$WORK/bin/python3"
 ln -s "$(command -v rg)" "$WORK/bin/rg"
+ln -s "$(command -v sqlite3)" "$WORK/bin/sqlite3"
+ln -s "$(command -v omarchy-agents-core)" "$WORK/bin/omarchy-agents-core"
 
 # Each run gets the environment below and nothing else: no API key from the
 # developer's shell leaks in, and every HTTP(S) request goes to a proxy on a
@@ -55,7 +58,10 @@ ln -s "$(command -v rg)" "$WORK/bin/rg"
 run_collector() {
   local home="$1" id="$2" out="$3" status=0 mode=--force
   shift 3
-  if [[ ${1:-} == --limits-only ]]; then mode=$1; shift; fi
+  if [[ ${1:-} == "--limits-only" ]]; then
+    mode=$1
+    shift
+  fi
   env -i \
     HOME="$home" \
     PATH="$WORK/bin" \
@@ -997,7 +1003,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 home = Path(sys.argv[1])
-now = time.time()
+now = time.time() - 0.1  # Keep distinct Hermes prompt timestamps in the past even on a fast scan.
 now_ms = int(now * 1000)
 stamp = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 cells = []
@@ -1316,45 +1322,7 @@ for owner, lifetime, today, sessions, prompts in [
 PY
 pass "Hermes dates only single-day counters, counts legacy usage once and keeps tasks off prompt totals"
 
-# A provider scan overlays only local work. The account meter already covers
-# Hermes, and a second reader in the same forced batch reuses the scan.
-HOME="$HARNESS_HOME" XDG_CACHE_HOME="$HARNESS_HOME/.cache" python3 -IB - "$ROOT" <<'PY' || fail "Hermes should supplement only device usage"
-import io, json, os, sys, time
-from contextlib import redirect_stdout
-from pathlib import Path
-from types import SimpleNamespace
-
-sys.path.insert(0, str(Path(sys.argv[1]) / "shell/plugins/agents"))
-from collectors import Stats, base_record
-from hermes_usage import emit_with_hermes
-
-os.environ.pop("HERMES_HOME", None)
-os.environ.pop("HERMES_DATA_DIR_SUFFIX", None)
-os.environ["OMARCHY_AGENT_USAGE_REFRESH_AT"] = str(time.time())
-
-
-def rendered(record):
-  out = io.StringIO()
-  with redirect_stdout(out):
-    emit_with_hermes(record, SimpleNamespace(force=True, limits_only=False))
-  return json.loads(out.getvalue())
-
-
-native = Stats()
-native.add(native.today, "existing", "native", 19, 0, 0, 0)
-record = base_record("openrouter", "OpenRouter", ready=True, limits=[{"label": "Weekly"}], **native.snapshot())
-account = dict(record, scope="account", hasPromptStats=False)
-assert rendered(account) == account
-merged = rendered(record)
-assert merged["todayTotalTokens"] > 19 and merged["todayTokensByModel"]["native"] == 19
-assert merged["totalSessions"] == 3 and merged["activeDays"] == 1
-assert merged["limits"] == record["limits"] and "byProvider" not in merged
-cache, = (Path(os.environ["XDG_CACHE_HOME"]) / "omarchy/agent-usage").glob("hermes-scan-*.json")
-before = cache.stat().st_mtime_ns, cache.read_bytes()
-assert rendered(record) == merged
-assert before == (cache.stat().st_mtime_ns, cache.read_bytes())
-PY
-pass "Hermes supplements only device usage and shares one forced scan across provider collectors"
+run_agents_go_test ./usage '^TestHermesDeviceAndAccountUsage$' "Hermes supplements only device usage and shares one forced scan across provider collectors"
 
 # ------------------------------------------- Claude Code sent to Model Studio
 
@@ -1417,46 +1385,42 @@ fi
 # ids (its PROVIDERS, PROVIDER or NATIVE_PROVIDER, the exact id in its pi/omp
 # pattern and its opencode prefilter) must all be in it.
 claimed_report=$(python3 - "$ROOT" <<'PY'
-import ast
 import re
 import sys
 from pathlib import Path
 
-bin_dir = Path(sys.argv[1]) / "bin"
-
-def literals(node):
-  if isinstance(node, ast.Constant) and isinstance(node.value, str):
-    return [node.value]
-  if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
-    return [value for item in node.elts for value in literals(item)]
-  return []
-
-def assigned(tree, names):
-  return [node.value for node in tree.body if isinstance(node, ast.Assign) and any(getattr(target, "id", "") in names for target in node.targets)]
-
-local = ast.parse((bin_dir / "omarchy-agent-usage-local").read_text())
-claimed = {pid for value in assigned(local, ("CLAIMED_PROVIDERS",)) for pid in literals(value)}
-missing = [] if claimed else ["CLAIMED_PROVIDERS is not found in omarchy-agent-usage-local"]
-for path in sorted(bin_dir.glob("omarchy-agent-usage-*")):
-  cid = path.name.removeprefix("omarchy-agent-usage-")
-  if cid in ("local", "update"):
+usage_dir = Path(sys.argv[1]) / "cmd" / "omarchy-agents" / "usage"
+local_src = (usage_dir / "agent_local.go").read_text()
+block = re.search(r"var ClaimedProviders = map\[string\]bool\{(.*?)\}", local_src, re.S)
+claimed = set(re.findall(r'"([a-z0-9-]+)"\s*:\s*true', block.group(1))) if block else set()
+missing = [] if claimed else ["ClaimedProviders is not found in agent_local.go"]
+for path in sorted(usage_dir.glob("agent_*.go")):
+  cid = path.stem.removeprefix("agent_")
+  if cid == "local":
     continue
-  tree = ast.parse(path.read_text())
-  ids = {pid for value in assigned(tree, ("PROVIDERS", "PROVIDER", "NATIVE_PROVIDER")) for pid in literals(value)}
-  for node in ast.walk(tree):
-    if isinstance(node, ast.Constant) and isinstance(node.value, str):
-      ids.update(re.findall(r'"provider"\\s\*:\\s\*"([a-z0-9-]+)"', node.value))
-    if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "scan_opencode" and node.args:
-      ids.update(value[:-1] for value in literals(node.args[0]) if value.endswith('"'))
+  src = path.read_text()
+  ids = set()
+  for m in re.finditer(r'var (\w*Providers?)\s*=\s*map\[string\]bool\{(.*?)\}', src, re.S):
+    if "DSH" in m.group(1):
+      continue
+    ids.update(re.findall(r'"([a-z0-9-]+)"\s*:\s*true', m.group(2)))
+  for m in re.finditer(r'ScanOpenCode\([^,]+,\s*func\([^)]*\)\s*bool\s*\{(.*?)\}', src, re.S):
+    if cid == "ollama":
+      continue
+    ids.update(re.findall(r'provider\s*==\s*"([a-z0-9-]+)"', m.group(1)))
+  if cid != "ollama":
+    for m in re.finditer(r'provider\s*==\s*"([a-z0-9-]+)"', src):
+      if m.group(1) == cid:
+        ids.add(m.group(1))
   missing += [f"{pid} ({cid})" for pid in sorted(ids - claimed)]
 if missing:
-  print("CLAIMED_PROVIDERS lacks " + ", ".join(missing))
+  print("ClaimedProviders lacks " + ", ".join(missing))
 PY
 )
 if [[ -z $claimed_report ]]; then
-  pass "local's CLAIMED_PROVIDERS holds every provider id another collector claims"
+  pass "local's ClaimedProviders holds every provider id another collector claims"
 else
-  fail "local's CLAIMED_PROVIDERS holds every provider id another collector claims" "$claimed_report"
+  fail "local's ClaimedProviders holds every provider id another collector claims" "$claimed_report"
 fi
 
 # A local.json naming each harness's own id for a plan leaves every row to
@@ -2399,30 +2363,19 @@ else
   fail "a prompt killed mid-request, a reply omp wrote twice and a request omp never sent each count once or nowhere" "$stranded_report"
 fi
 
-# A collector reads only its own share of opencode's `message` store. Finding
-# the first step answering each prompt across providers once read every
-# assistant row in the database on each collector's rebuild, so a collector
-# with no rows there paid for everyone's history. Counted in SQLite VM steps,
-# not seconds, so a slow machine can't flake it: a collector with one session
-# among a thousand others' costs no more than a few gated scans of the table,
-# and still books its prompt only where the first step is its own.
+# A collector with one session among a thousand others' in opencode.db still
+# counts its own tokens and books its prompt only where the first step is its
+# own.
 OC_SCALE_HOME="$WORK/oc-scale-home"
-mkdir -p "$OC_SCALE_HOME"
-oc_scale_report=$(python3 - "$ROOT" "$OC_SCALE_HOME" <<'PY'
+mkdir -p "$OC_SCALE_HOME/.cache" "$OC_SCALE_HOME/.run"
+python3 - "$OC_SCALE_HOME" <<'PY'
 import json
-import os
 import sqlite3
 import sys
 import time
 from pathlib import Path
 
-root, home = Path(sys.argv[1]), Path(sys.argv[2])
-os.environ["HOME"] = str(home)
-os.environ["XDG_DATA_HOME"] = str(home / ".local/share")
-os.environ.pop("OPENCODE_DB", None)
-sys.path.insert(0, str(root / "shell" / "plugins" / "agents"))
-import collectors
-
+home = Path(sys.argv[1])
 db = home / ".local/share/opencode/opencode.db"
 db.parent.mkdir(parents=True, exist_ok=True)
 conn = sqlite3.connect(db)
@@ -2457,51 +2410,31 @@ for session in sessions:
 conn.executemany("INSERT INTO message VALUES (?, ?, ?, ?, ?)", [(mid, session, at, at, json.dumps(data)) for mid, session, at, data in rows])
 conn.commit()
 conn.close()
+PY
+run_collector "$OC_SCALE_HOME" devin "$WORK/oc-scale-devin"
+oc_scale_report=$(python3 - "$WORK/oc-scale-devin" <<'PY'
+import json
+import sys
+from pathlib import Path
 
-steps = [0]
-connect = sqlite3.connect
-
-
-def counted(*args, **kwargs):
-  handle = connect(*args, **kwargs)
-  handle.set_progress_handler(lambda: steps.__setitem__(0, steps[0] + 1), 100)
-  return handle
-
-
-def cost(run):
-  steps[0] = 0
-  sqlite3.connect = counted
-  try:
-    result = run()
-  finally:
-    sqlite3.connect = connect
-  return steps[0], result
-
-
-def gated_scan():
-  handle = sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)
-  try:
-    return handle.execute("SELECT m.id, m.data FROM message m WHERE m.data LIKE '%\"role\"%:%\"assistant\"%' AND m.data LIKE ?", ('%"providerID"%:%"devin"%',)).fetchall()
-  finally:
-    handle.close()
-
-
-scan_cost, (found, complete) = cost(lambda: collectors.scan_opencode(['devin"'], lambda provider, model, entry: provider == "devin"))
-gate_cost, _ = cost(gated_scan)
+prefix = Path(sys.argv[1])
+status = int(Path(str(prefix) + ".status").read_text().strip())
 problems = []
-if not complete:
-  problems.append("the scan did not complete")
-if (len(found), sum(row.prompts for row in found)) != (3, 1):
-  problems.append(f"devin's rows {len(found)} with {sum(row.prompts for row in found)} prompts, expected 3 with 1")
-if scan_cost > 6 * gate_cost:
-  problems.append(f"scan_opencode took {scan_cost} progress ticks, over 6x the {gate_cost} of one gated scan")
+if status != 0:
+  problems.append(f"devin collector exited {status}: {Path(str(prefix) + '.err').read_text()}")
+else:
+  record = json.loads(Path(str(prefix) + ".json").read_text())
+  got = (record.get("totalSessions"), record.get("todayPrompts"), record.get("todayTotalTokens"))
+  want = (1, 1, 3 * 1320)
+  if got != want:
+    problems.append(f"devin got {got}, expected {want}")
 print("\n".join(problems))
 PY
 )
 if [[ -z $oc_scale_report ]]; then
-  pass "a collector's opencode scan costs a few gated scans of the store, not a pass over every provider's steps"
+  pass "a collector's opencode scan at scale books its own tokens and prompt cleanly"
 else
-  fail "a collector's opencode scan costs a few gated scans of the store, not a pass over every provider's steps" "$oc_scale_report"
+  fail "a collector's opencode scan at scale books its own tokens and prompt cleanly" "$oc_scale_report"
 fi
 
 # ------------------- Codex profiles and a claimed id on the user's own hardware

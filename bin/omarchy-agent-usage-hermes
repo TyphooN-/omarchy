@@ -1,57 +1,7 @@
-#!/usr/bin/python3
+#!/bin/bash
+
 # omarchy:summary=Print the Hermes Agent usage record as JSON
 # omarchy:args=[--force] [--limits-only]
 # omarchy:hidden=true
-"""Show Hermes' own local usage. Provider collectors share the same scan."""
 
-import argparse
-import os
-import sys
-
-# Local loads this command as a harness and calls its three harness_* hooks.
-sys.dont_write_bytecode = True
-sys.path.insert(0, os.path.join(os.environ["OMARCHY_PATH"], "shell", "plugins", "agents"))
-from collectors import base_record, emit, scan_max_age  # noqa: E402
-from hermes_usage import (  # noqa: E402
-  AGENT_ID,
-  cached_stats,
-  harness_match,
-  harness_rows,
-  harness_sources,
-  state_paths,
-)
-
-AGENT_NAME = "Hermes"
-
-
-def collect(force=False, limits_only=False):
-  record = base_record(AGENT_ID, AGENT_NAME)
-
-  # No state.db: Hermes isn't used on this machine, which is not trouble --
-  # with sync on, another machine's Hermes still shows through its stats.
-  paths = state_paths()
-  if not paths:
-    return record
-
-  stats, unreadable = cached_stats(paths, scan_max_age(force, limits_only))
-  stats.pop("byProvider", None)
-  record.update(stats)
-  # Sessions all billed elsewhere leave Hermes nothing of its own to show.
-  record["hasLocalStats"] = bool(stats.get("modelUsage") or stats.get("totalSessions"))
-  record["ready"] = record["hasLocalStats"] or bool(unreadable)
-  if unreadable:
-    record["usageStatusText"] = "Hermes unavailable"
-    record["authHelpText"] = "Couldn't read Hermes' state.db (" + "; ".join(unreadable) + ")."
-  return record
-
-
-def main():
-  parser = argparse.ArgumentParser(description="Print the Hermes Agent usage record as JSON")
-  parser.add_argument("--force", action="store_true", help="rescan every state.db, ignoring the cache")
-  parser.add_argument("--limits-only", action="store_true", help="reuse any recent scan; Hermes has no limits to probe")
-  args = parser.parse_args()
-  emit(collect(args.force, args.limits_only))
-
-
-if __name__ == "__main__":
-  main()
+exec omarchy-agents-core usage collect hermes "$@"
