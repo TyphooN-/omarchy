@@ -73,23 +73,42 @@ per local coding model added.
   starring a local model pins it (`omarchy default agent local <model>`),
   which the default then opens instead of the model started last.
 - **Make icons** — the line in use also shows a sparkles icon beside its
-  terminal button, which opens into a theme, plugin, app, and game icon that
-  start that line's agent on the task through `omarchy agent make`, as the
+  terminal button, which opens into a theme and a game icon that
+  start that line's agent on the task through `omarchy studio`, as the
   starter tiles do with the default. They fold back when the line is left.
 - **Balance** — prepaid agents show a credit ledger instead of limits: a
   meter that fills as the funded credit is spent, and the remaining credit.
-- **Terminal button** — at the end of a line, it opens the harness made for
-  that subscription, switching to an account first when it isn't the one in
-  use. Pay-as-you-go providers have none of their own, so theirs opens
-  OpenCode, where their key is saved, through `omarchy agent --provider`,
-  always on one of that provider's models: the one OpenCode last used there,
-  so a switch made in a session sticks, else the one the section's record has
-  used most, else the first OpenCode lists.
-- **Desktop app** — on the line in use, a monitor icon beside the terminal
-  button opens the subscription's desktop app when it's installed (Claude,
-  ChatGPT for Codex, Grok Bot, Antigravity, Cursor, Hermes, OpenCode),
-  focusing its window when one is already open. The app keeps its own
-  sign-in.
+- **Terminal and desktop app buttons** — at the end of a line, the panel shows
+  whichever launch mode that account used last, saved per account in
+  `~/.local/state/omarchy/agents/launch-modes.json` and defaulting to GUI on
+  new setups and newly added accounts; the other mode reveals beside it when
+  the line is hovered or focused. Interactive default-agent launches
+  (`Super + Shift + Ctrl + A`, bar right-click, dock `Agent`, sign-in ready
+  notifications, and Make tasks for themes, plugins, and apps) follow the
+  active account's preference, while the Quake console, `--inline`, and
+  terminal `omarchy agent prompt` launches stay in a terminal. The monitor
+  button opens each subscription's desktop app through
+  `omarchy agent desktop` (Claude, ChatGPT for Codex,
+  Antigravity, Grok Build's agents window for Grok, Cursor, Grok Bot, Hermes, OpenCode), passing Make prompts via
+  deep link (`claude://code/new`, `codex://threads/new`, `antigravity://open`,
+  `opencode://new-session`)
+  pre-filled in the composer. The terminal button opens the harness made for
+  that subscription, switching to an account first when it isn't the one in use
+  (pay-as-you-go providers open OpenCode through `omarchy agent --provider` on
+  the model last used there, else most used, else first listed). Claude,
+  ChatGPT, and Antigravity (outside China) and OpenCode (everywhere) install
+  passwordlessly alongside the CLI on first sign-in, and on demand if ever
+  missing when clicked, in the same notification as an install from the menu. A first sign-in also pins
+  the subscription's desktop app to the dock when it's installed. The panel closes while any
+  agent installs, and comes back for the ones that show a code or take a key;
+  the rest of the desktop apps appear once installed. With several
+  accounts, added Claude and Codex accounts launch in isolated `--user-data-dir`
+  profiles under `~/.local/state/omarchy/agents/accounts/<provider>/.desktop/`
+  (plus `CODEX_HOME` for Codex) so multiple accounts can stay open side by side
+  without ever overwriting `~/.config/Claude` or `~/.config/Codex`, and
+  opening one leaves the active account alone, while
+  Antigravity reads the seated keyring entry and restarts cleanly onto the
+  chosen account when already open on another.
 - **Spend** — pay-as-you-go agents show what the account spent in the last
   30 days, a bar a day, or, against a monthly cap when there is one, this
   month's spend as a meter. Hovering a bar lights it up and names its day,
@@ -101,8 +120,9 @@ per local coding model added.
   OpenRouter without a management key add up the costs pi and opencode wrote
   beside each reply on this machine, and mark the amount ≈ as an estimate.
   A section with a balance shows the balance alone, without the spend.
-- **Make something cool** — starter prompts (a new theme, plugin, app, or game),
-  two across, that start the default agent on the task through `omarchy agent make`.
+- **Vibe Studios** — a new theme or game, side by side, through
+  `omarchy studio`.
+  Themes open in Theme Studio and games in Game Vibes Studio, for the agents those run.
 - **Adding a subscription** — the + in the hero's corner swaps the page for
   three blocks: _Use a subscription_ (Claude, Codex, Grok, Gemini,
   signed in through Antigravity, Muse, Cursor, Copilot, and More: the
@@ -134,19 +154,19 @@ per local coding model added.
   choosing it again retries. With no default agent yet, the local
   model becomes it once the chosen model is ready, as the first sign-in does. Copilot, Cursor, and Muse are added with `omarchy
   agent account add`, and a lapsed sign-in of theirs still gets its link here. The + becomes
-  the X that goes back. A further Claude, Codex, or Grok account asks for a
+  the X that goes back. A further Claude, Codex, Grok, or Gemini account asks for a
   name first, and Enter signs it in; the others keep one sign-in each, which
   signing in again replaces. The
   panel then runs `omarchy-agent-account-add --events` and follows it: the
   status, the code Grok, Muse, or OpenCode asks you to confirm in the browser,
-  a field to paste back the code Gemini's page shows (or Claude's, if its
-  page shows one instead of finishing), and a link to
+  a field to paste back the code Claude's page shows, if it shows one
+  instead of finishing, and a link to
   reopen the sign-in page. Fireworks and OpenRouter have no login and open
   no browser: the panel asks for an API key, which is checked against the
   provider, then saved in OpenCode, which is installed first if it's missing. Esc or the X stops the login. The browser taking focus may close the panel; the sign-in
   carries on and its result arrives as a notification. Signing in to an
   agent that was hidden from the panel shows it again.
-- **Deleting** — Delete (or X) on a line forgets its sign-in through `omarchy agent account remove`, then hides the agent, so a key it still reads from the environment, pi, or omp doesn't bring it back. One of several Claude, Codex, or Grok accounts is only forgotten, its sessions moving to another account first when it's the one in use. Gemini's sign-in is cleared from the keyring and agy's token file, Cursor and Muse run their own logout, a key is logged out of OpenCode, and Copilot opens a terminal on its own `/logout`. An agent with no sign-in of its own is only hidden.
+- **Deleting** — Delete (or X) on a line forgets its sign-in through `omarchy agent account remove`, then hides the agent, so a key it still reads from the environment, pi, or omp doesn't bring it back. One of several Claude, Codex, Grok, or Gemini accounts is only forgotten, its sessions moving to another account first when it's the one in use; the last Gemini account's sign-in is cleared from the keyring and agy's token file. Cursor and Muse run their own logout, a key is logged out of OpenCode, and Copilot opens a terminal on its own `/logout`. An agent with no sign-in of its own is only hidden.
 
 The icon is always in the bar. On a machine with no agent yet, the panel is
 the blank slate for setting one up: it opens on the same choice of agents,
@@ -164,7 +184,7 @@ written by `omarchy-agent-usage-update`. That command runs one
 on its refresh timer and whenever you ask for a refresh, and picks up any
 record that lands in the directory regardless of who wrote it.
 
-Adding an agent needs no QML changes: ship a collector that follows the contract in [`docs/agent-usage-collectors.md`](../../../docs/agent-usage-collectors.md) (the `claude` collector is the reference), built on the plumbing the collectors share in `collectors.py` beside this README, and the panel gains a section. An `assets/<id>.svg` mark is optional, with an `assets/<id>-light.svg` twin if the mark needs a dark variant for light surfaces; the bar glyph stands in when there is none.
+Adding an agent needs no QML changes: add a built-in collector to the Go core in [`cmd/omarchy-agents/usage/`](../../../cmd/omarchy-agents/usage/) (with `agent_claude.go` as the reference) plus a thin `bin/omarchy-agent-usage-<id>` wrapper, or ship any standalone executable `bin/omarchy-agent-usage-<id>` following the contract in [`docs/agent-usage-collectors.md`](../../../docs/agent-usage-collectors.md). Register its ID under `barWidget.defaults.providers` in `manifest.json`. Local history counts toward the summary, but a provider gets its own section only when it has a plan, limits, a balance, spend or accounts to show. An `assets/<id>.svg` mark is optional, with an `assets/<id>-light.svg` twin if the mark needs a dark variant for light surfaces; the bar glyph stands in when there is none.
 
 | Collector | Limits | Local stats |
 |---|---|---|
@@ -176,7 +196,7 @@ Adding an agent needs no QML changes: ship a collector that follows the contract
 | `grokbot` | Grok Bot's weekly included usage from Cursor's `GetSandUsageStatus` RPC, asked as the Cursor sign-in | none; limit only |
 | `copilot` | Account-wide AI credit allowance (GitHub quota endpoint, or estimated locally) | the Copilot CLI session store's `assistant_usage_events`, with `~/.copilot/session-state` transcripts as fallback |
 | `muse` | The client's key endpoint (session + weekly percents), else local metering only — never estimated | native `muse` CLI session files, with prompt and session counts from its `session-index.db`, plus pi/omp and opencode sessions on the `meta` provider and omp's `muse-code` |
-| `agy` | `agy -p /usage --output-format json` when the `agy` CLI is installed and signed in (5-hour and weekly Gemini windows plus any touched Claude/GPT allowance); otherwise Google's Cloud Code API (`loadCodeAssist` and `retrieveUserQuotaSummary`), asked with the sign-in omp, pi, or opencode's Antigravity plugin keeps | `history.jsonl`, `conversation_summaries.db`, and each conversation's `transcript.jsonl` under `~/.gemini/antigravity-cli/` (`AGY_DIR`), plus pi, omp, and OpenClaw sessions on the `google-antigravity` provider and opencode's `antigravity-` models |
+| `agy` | `agy -p /usage --output-format json` only (5-hour and weekly Gemini windows plus any touched Claude/GPT allowance), per account: an added account is asked with `HOME` set to a copy of its own home, the keyring out of reach, and `--no-server`. No token is sent anywhere by the collector, and no other harness's sign-in is read | `history.jsonl`, `conversation_summaries.db`, and each conversation's `transcript.jsonl` under `~/.gemini/antigravity-cli/` (`AGY_DIR`), plus pi, omp, and OpenClaw sessions on the `google-antigravity` provider and opencode's `antigravity-` models |
 | `kimchi` | The plan, prepaid credits, and any spend budgets from the gateway's `/v1/credits` and `/v1/budget`, the endpoints Kimchi's own status line reads | Kimchi's pi session files under `~/.config/kimchi/harness/sessions` (`KIMCHI_CODING_AGENT_DIR`): tokens by model per assistant reply on Kimchi's own `kimchi` and `kimchi-dev` routes; a session `--provider openrouter` is OpenRouter's, and one on a custom provider counts nowhere. Also pi/omp sessions and opencode replies on those provider ids, and Claude Code turns and Codex rollouts sent to Kimchi's gateway (`llm.kimchi.dev`, `llm.eu.kimchi.dev`), as `kimchi claudecode` and `kimchi codex` set them up |
 | `hermes` | None (Hermes has no subscription of its own) | `state.db` in Hermes' home and in each named profile under its root's `profiles/`, read-only, scanned once per refresh window: the sessions Nous Portal billed, and those from before Hermes kept the route |
 | `devin` | The daily and weekly quota (plus credit buckets on credit plans) from the GetUserStatus answer the Devin CLI caches in `$XDG_CACHE_HOME/devin/cli/user_status.*.bin`; no network call | the CLI's `$XDG_DATA_HOME/devin/cli/sessions.db` (per-message metrics and `prompt_history`), plus pi/omp and opencode sessions on the `devin` provider |
@@ -184,7 +204,7 @@ Adding an agent needs no QML changes: ship a collector that follows the contract
 | `qwen` | None (neither Qwen Code nor Alibaba publishes a way to read a Coding Plan or Token Plan quota) | Session transcripts under `~/.qwen/projects/*/chats` (`QWEN_HOME`, `QWEN_RUNTIME_DIR`, `advanced.runtimeOutputDir`): billed API responses on Alibaba's routes and typed prompts, plus pi, omp, and opencode sessions on Alibaba's Coding Plan, Token Plan, and Qwen OAuth providers |
 | `opencode` | OpenCode Go's usage endpoint (rolling + weekly + monthly), with an API key or the Console session; a key without a Go plan shows local usage alone | pi and omp sessions (profiles included) on the Zen and Go providers, plus opencode's own `message` and `session_message` stores |
 | `opencode-other` | None (no provider account is queried) | Dated tokens OpenCode saved for providers not reserved by another collector, such as Amazon Bedrock or the Gemini API. Local and paired models stay with the Local collector. |
-| `pi-other` | None (no provider account is queried) | Dated tokens pi and omp saved for providers without a dedicated owner, including direct OpenAI API usage. Codex sign-ins, account-wide sources, and self-hosted or paired models keep their existing collectors. |
+| `pi-other` | None (no provider account is queried) | Dated tokens pi and omp saved for providers without a dedicated owner. Codex sign-ins, account-wide sources, and self-hosted or paired models keep their existing collectors. |
 | `zai` | Z.ai's coding-plan monitor endpoint (5-hour session + 7-day weekly), for keys that carry a GLM Coding Plan | pi, omp, and opencode sessions on Z.ai's and Zhipu's providers (`zai`, `zhipu`, pi's `zai-coding-cn`, omp's `zhipu-coding-plan`, opencode's `zhipuai`, `zai-coding-plan` and `zhipuai-coding-plan`; `glm-*` models), plus Claude Code turns sent to Z.ai or answered by a `glm-*` model |
 | `ollama` | Ollama Cloud's balance endpoint (5-hour session + 7-day weekly on a legacy plan, or the monthly included credits), plus any purchased credits left as a balance | pi, omp, and opencode sessions on the `ollama-cloud` provider, plus cloud-tagged models reached through the local daemon's `ollama` provider (Codex `--oss` rollouts included), Codex rollouts on a `model_providers` entry at ollama.com, and Claude Code turns sent to ollama.com or answered by a cloud-tagged model |
 | `minimax` | MiniMax Token Plan API (5-hour session + 7-day weekly) | MiniMax Code's session files under `~/.minimax/v2/sessions`, plus pi, omp, and opencode sessions on a MiniMax provider, and Claude Code turns sent to MiniMax or answered by a `MiniMax-*` model |
@@ -196,9 +216,7 @@ Adding an agent needs no QML changes: ship a collector that follows the contract
 
 Every collector follows the same rules, so the same situation reads the same for every agent: a recent answer is reused for 15 seconds unless refresh is pressed, each credential or account keeps its own last good answer, a failed check keeps it with its age on hover and windows that have since reset back at zero, an endpoint that can't be reached is retried soon, and an agent the machine doesn't use stays out of the panel. Tokens are counted once, under the provider that bills them: pi, omp, and opencode sessions are split by provider into the matching collector. A pi compaction's usage counts, but omp records only the context's size before and after one, not what its summary request used, so omp's compactions are missing from the tokens. pi and omp sessions are read from every profile, and from `PI_CODING_AGENT_DIR`, `PI_CODING_AGENT_SESSION_DIR`, and a `settings.json` `sessionDir` as well as the defaults when set, a forked session's copied messages once; opencode is read from both its `message` and V2 `session_message` stores in the database `OPENCODE_DB` names, a message migrated into both once and a fork's copied history not at all. A machine with none of an agent's home, CLI, or usage prints an empty record the panel skips; one that has them but no sign-in says it is waiting for one. The sections below cover where each agent's sign-in and data come from.
 
-**Another provider in OpenCode…** opens OpenCode's own sign-in. When a route does not belong to a named collector, **OpenCode (other providers)** adds this instance's saved tokens to the usage summary. Its record keeps the provider and model together to distinguish same-named models. It does not read provider credentials or estimate balances, account-wide usage or quotas. Account-wide collectors such as Fireworks keep their routes even when billing data is unavailable, so the fallback cannot double count their usage.
-
-**Pi and omp (other providers)** does the same for local pi and omp transcripts. Direct OpenAI API replies count here, not in the Codex subscription. Provider IDs keep their original spelling in both fallbacks; a custom `Anthropic` ID, for example, is not the dedicated `anthropic` route. These records are usage summaries, not new sign-in or subscription cards. If Local settings or a pi/omp profile cannot be read, the updater keeps the last successful records for Local and both fallbacks until the next successful refresh.
+The [OpenCode](#opencode-other-providers) and [pi/omp](#pi-and-omp-other-providers) fallback collectors keep the provider ID alongside the model, so two providers can use the same model name without sharing a total. They preserve the original spelling: a custom `Anthropic` ID, for example, is distinct from `anthropic`. If the updater can't read Local settings or discover all pi/omp profiles, it keeps the previous records for Local and both fallbacks.
 
 When `~/.local/state/omarchy/agents/accounts/<claude|codex|grok>.json` registers more than one account, the `claude`, `codex`, and `grok` records also carry `accounts: [{ id, label, email, plan, active, primary, limits, stale, fetchedAt, retryAdvised, usageStatusText, authHelpText }]`, each account probed with its own sign-in (each account caches its own last limits; Codex runs one app-server per account home), and `accountSwitch: { threshold }`. The record's top-level `limits` and `tierLabel` keep describing the active account, and local stats stay one set, since every account shares the primary home's history. After each run, `omarchy-agent-usage-update` hands the fresh limits to `omarchy-agent-account-state alert`, which notifies when the active account crosses its threshold and offers the switch as the notification's click.
 
@@ -208,7 +226,7 @@ Limits come from Anthropic's OAuth usage endpoint, asked with the access token t
 
 Local stats come from the CLI's transcripts under `projects/`, falling back to `stats-cache.json` and `history.jsonl` (the cache's days are UTC dates that stop at yesterday, so its daily tokens are approximate and rarely cover today), plus pi and omp sessions (honouring `PI_CODING_AGENT_DIR` and `PI_CODING_AGENT_SESSION_DIR`) and opencode sessions on the `anthropic` provider.
 
-Only what Anthropic served counts here, and the collector that bills the rest counts it by the same rule (`claude_code_owner` in `collectors.py`), with the prompts it answered. Claude Code sends to whatever `ANTHROPIC_BASE_URL` names, and Z.ai, Ollama, MiniMax, DeepSeek, Kimi, OpenRouter, Alibaba's Model Studio ([Qwen](#qwen-code)), [Synthetic](#synthetic) and [Kimchi](#kimchi) (`kimchi claudecode`) document pointing it at their own APIs. A transcript doesn't record where it was sent, so while the `env` in `settings.json` (else the environment) points `ANTHROPIC_BASE_URL` at one of those providers' hosts, every reply is that provider's, earlier ones included. Otherwise the model that answered decides: a Claude model is Claude's (through a proxy or a local gateway too), an Ollama `:cloud` tag is Ollama Cloud's, a self-hosted base URL (Ollama's `localhost:11434`) makes any other model the `local` collector's, and with no override `glm-*` is Z.ai's, `MiniMax-*` MiniMax's, `deepseek-*` DeepSeek's, `kimi-*` and `moonshot*` Kimi's, and `hf:*` and `syn:*` Synthetic's. Any other model with no override (`qwen3-coder`), and any non-Claude model behind a host that can't be placed, counts nowhere. The `stats-cache.json` fallback drops non-Claude models the same way; the other collectors read only the transcripts.
+Only what Anthropic served counts here, and the collector that bills the rest counts it by the same rule (`ClaudeCodeOwner` in `cmd/omarchy-agents/usage/claude_store.go`), with the prompts it answered. Claude Code sends to whatever `ANTHROPIC_BASE_URL` names, and Z.ai, Ollama, MiniMax, DeepSeek, Kimi, OpenRouter, Alibaba's Model Studio ([Qwen](#qwen-code)), [Synthetic](#synthetic) and [Kimchi](#kimchi) (`kimchi claudecode`) document pointing it at their own APIs. A transcript doesn't record where it was sent, so while the `env` in `settings.json` (else the environment) points `ANTHROPIC_BASE_URL` at one of those providers' hosts, every reply is that provider's, earlier ones included. Otherwise the model that answered decides: a Claude model is Claude's (through a proxy or a local gateway too), an Ollama `:cloud` tag is Ollama Cloud's, a self-hosted base URL (Ollama's `localhost:11434`) makes any other model the `local` collector's, and with no override `glm-*` is Z.ai's, `MiniMax-*` MiniMax's, `deepseek-*` DeepSeek's, `kimi-*` and `moonshot*` Kimi's, and `hf:*` and `syn:*` Synthetic's. Any other model with no override (`qwen3-coder`), and any non-Claude model behind a host that can't be placed, counts nowhere. The `stats-cache.json` fallback drops non-Claude models the same way; the other collectors read only the transcripts.
 
 A reply counts once by its message and request ids, across the transcripts a resume or fork copies it into; a `/btw` side question's sidechain replay of its parent's message, a whole copy under a new request id, counts under the parent, while a subagent's own reply counts even when a gateway gave it its parent's message id. A prompt is one a person sent: a main-thread user line that isn't a tool's result, Claude Code's own meta line, a compaction summary, a task notification, a local command's output, or a built-in that runs locally (`/model`, `/clear`, `/compact`, `/exit`, any command Claude Code answers with a `local-command-stdout` or `-stderr` line), plus a prompt typed mid-turn, which Claude Code queues as a `queued_command` attachment; a custom slash command or skill asks the model, and counts. Each counts once by its uuid, which a resumed or forked transcript keeps, so a tool loop's API requests are tokens, not prompts. Some requests have no reply line: a compaction (a `compact_boundary` line records only the context's size), the session title, and side queries such as Haiku's. Some replies are understated: a subagent's reply can be written with only its `message_start` usage (`stop_reason` null, a few output tokens), and its real output never is. Claude Code 2.1.278 and later write `cost-state` lines in some sessions, not all, the running totals per model of a process's cost lineage (its `startTime`, which a resume or `--fork-session` carries on), and what those hold beyond the replies of the lineage's sessions (subagents included) counts too, once per lineage, under the collector that bills that model, on the day of the cost-state that first holds it, not the day of the requests it makes up for. A process still running counts that usage when it next saves its cost, and a session with no cost-state, as every one before 2.1.278 is, has its compactions and understated subagent replies missing from the tokens.
 
@@ -275,7 +293,9 @@ The collector asks the client's own key endpoint for the subscription's session 
 
 ### Gemini
 
-The panel names the section for the subscription, Gemini; Antigravity is the harness that codes on it. The record's id is `agy`, the name the default agent knows it by. When the `agy` CLI is installed and signed in (its sign-in kept in the Secret Service keyring under service `gemini`, username `antigravity`, or in `antigravity-oauth-token` under `AGY_DIR`), limits are asked through `agy -p /usage --output-format json` so the official CLI handles auth, token refresh, and Google's API itself. For omp (`~/.omp/agent/agent.db`), pi (`auth.json` under `PI_CODING_AGENT_DIR` when set), and opencode's Antigravity plugin (`google` sign-in when `antigravity-accounts.json` is present), or when `agy` is absent, the plan and limits are asked of Google's Cloud Code API (`CLOUD_CODE_URL` moves the endpoint, over https only), with the token refreshed most recently asked first and a lapsed omp sign-in renewed through `omp usage`. Those credential stores are only ever read. Each Google account keeps its own last answer, so another account's limits never stand in.
+The panel names the section for the subscription, Gemini; Antigravity is the harness that codes on it. The record's id is `agy`, the name the default agent knows it by. agy keeps one sign-in per machine, in the Secret Service keyring under service `gemini` (username `antigravity`, or `antigravity-unified` in newer releases), or in `~/.gemini/antigravity-cli/antigravity-oauth-token` or `antigravity-oauth-token-unified` without one. Limits come only from `agy -p /usage --output-format json`, so the official CLI handles auth, token refresh, and Google's API itself: Antigravity's terms keep its sign-in inside the Antigravity runtime, so the collector never sends a token anywhere and never reads omp's, pi's, or opencode's Antigravity sign-ins. agy doesn't report the plan, so the line shows one only when the sign-in names its tier. Each Google account keeps its own last answer, so another account's limits never stand in.
+
+Several Gemini accounts work as Claude's do, seated: the account in use has its sign-in where agy looks, and every other waits in its own home under `accounts/agy/<id>/`, laid out as a `HOME`. An added account signs in with `HOME` set to that home and the session bus disabled, so agy writes its sign-in to a file there and never touches the seated one. Each is probed the same way, from a scratch copy. Switching moves sign-ins in and out of the keyring and agy's file. A running agy read its sign-in when it started and keeps that account until it's restarted; when its token runs out it renews it in memory and never writes it over the sign-in that replaced it.
 
 Local stats count `agy`'s history prompts, its conversations (a subagent's conversation counts toward the one that spawned it), and the tokens each transcript step reports, under the model the step or the last Model Selection names. Antigravity answers that pi, omp, OpenClaw (`OPENCLAW_STATE_DIR`), and opencode's plugin recorded count too, a forked copy once. No other collector counts these.
 
@@ -310,6 +330,18 @@ There is no meter. Alibaba shows a Coding Plan's 5-hour, weekly, and monthly req
 One record covers the OpenCode subscription, Zen and Go together: usage on the `opencode` and `opencode-go` providers. opencode sessions on an Anthropic or OpenAI provider stay in the `claude` and `codex` records, so nothing counts twice. Both of opencode's message stores are read (`message` and V2's `session_message`, deduplicated by message id, leaving out the copies a fork makes), from the database `OPENCODE_DB` names when set.
 
 The Go meters read `OPENCODE_API_KEY` or `OPENCODE_GO_API_KEY` first, then the keys opencode keeps in its database and `auth.json`, then pi's (under `PI_CODING_AGENT_DIR` when set), then omp's, and last the OpenCode Console session, which asks Console's own endpoint with its workspace id. A refused credential hands over to the next one, and when every one is refused the record asks for a new sign-in. A rate-limited window reads as full. A key without a Go plan (Zen pay-as-you-go) is no trouble: the panel shows local token usage alone, and that key isn't asked again for an hour. Without any key, local usage shows the same way.
+
+### OpenCode (other providers)
+
+`opencode-other` reads the same `message` and `session_message` stores as [OpenCode](#opencode), normally in `$XDG_DATA_HOME/opencode/opencode.db` or the database named by `OPENCODE_DB`. It adds saved usage from routes such as Amazon Bedrock to the summary without reading credentials or asking a provider for limits. Routes reserved for another collector stay there even when its billing data is unavailable, as with Fireworks. **Another provider in OpenCode…** opens OpenCode's own sign-in, not a separate account for this collector.
+
+### Pi and omp (other providers)
+
+`pi-other` reads JSONL sessions in `~/.pi/agent/sessions`, `~/.omp/agent/sessions` and `profiles/<name>/agent/sessions` under `~/.pi` and `~/.omp`. It also checks `PI_CODING_AGENT_DIR`'s sessions, `PI_CODING_AGENT_SESSION_DIR` and an absolute `sessionDir` in an agent's `settings.json`. These locations supplement the defaults. The scan includes hidden files but doesn't follow links inside a session tree.
+
+A fork's copy of a reply counts once, even if it names a different provider. The readers compare entry IDs and timestamps before choosing a provider. They prefer the least deeply forked copy, then the first by path and line. Repeated responses with different entry IDs also count once when provider, response ID and timestamp match.
+
+It adds unclaimed usage to the summary without reading credentials or contacting a provider. A reply marked `openai` / `openai-responses` doesn't identify the billing account on its own. It counts here, while a reply with provider `openai-codex` or an API starting with `openai-codex` stays with [Codex](#codex).
 
 ### Z.ai
 
@@ -365,7 +397,7 @@ Each API key keeps its account's last good usage rows and spend; another key or 
 
 ### Synthetic
 
-Synthetic reads `SYNTHETIC_API_KEY` first, then the key pi stores in `~/.pi/agent/auth.json` (honoring `PI_CODING_AGENT_DIR` and `$ENV_VAR` keys), then omp's `~/.omp/agent/auth.json`, then opencode's `auth.json`. The collector asks the documented `GET https://api.synthetic.new/v2/quotas`, which doesn't count against the quotas. The rolling five-hour request limit and the weekly credits regenerate a little at a time, so they show how much is used with no reset time; hourly search and free tool calls reset when Synthetic says they renew. An account without the credit system shows the documented subscription request bucket instead. Local stats count pi and omp sessions and opencode messages on the `synthetic` provider, and through `scan_routed()` the Claude Code, MiniMax Code and Codex usage sent to Synthetic's API at `api.synthetic.new` (its Anthropic-compatible `/anthropic` and OpenAI-compatible `/openai/v1`, as its guides set them up), plus Claude Code replies by an `hf:` or `syn:` model with no `ANTHROPIC_BASE_URL` override.
+Synthetic reads `SYNTHETIC_API_KEY` first, then the key pi stores in `~/.pi/agent/auth.json` (honoring `PI_CODING_AGENT_DIR` and `$ENV_VAR` keys), then omp's `~/.omp/agent/auth.json`, then opencode's `auth.json`. The collector asks the documented `GET https://api.synthetic.new/v2/quotas`, which doesn't count against the quotas. The rolling five-hour request limit and the weekly credits regenerate a little at a time, so they show how much is used with no reset time; hourly search and free tool calls reset when Synthetic says they renew. An account without the credit system shows the documented subscription request bucket instead. Local stats count pi and omp sessions and opencode messages on the `synthetic` provider, and through `ScanRouted()` the Claude Code, MiniMax Code and Codex usage sent to Synthetic's API at `api.synthetic.new` (its Anthropic-compatible `/anthropic` and OpenAI-compatible `/openai/v1`, as its guides set them up), plus Claude Code replies by an `hf:` or `syn:` model with no `ANTHROPIC_BASE_URL` override.
 
 ### Local models
 
@@ -432,15 +464,15 @@ edit `shell.json` directly):
 ```bash
 omarchy bar set omarchy.agents providers '{
   "claude": { "enabled": true },
-  "codex": { "enabled": false },
+  "codex": { "enabled": true },
   "fireworks": { "enabled": true },
-  "kimchi": { "enabled": true }
+  "kimchi": { "enabled": true },
+  "opencode-other": { "enabled": false },
+  "pi-other": { "enabled": true }
 }' --json
 ```
 
-`enabled` defaults to `true` for every discovered agent; set it to `false` to
-hide a subscription that is installed. Disabled agents are also skipped when
-the records regenerate.
+`enabled` defaults to `true` for every discovered agent. Set it to `false` to exclude a collector from the panel and skip it on refresh. The example omits only `opencode-other` history. You can disable `pi-other` independently. Neither setting disables OpenCode, Codex or Local.
 
 With `syncMode` on, every `*.json` snapshot in `syncDir` is merged, so today,
 the last 7 days, and the all-time totals cover every machine you code on —
@@ -449,6 +481,11 @@ per-account and are never merged. A record may declare `"scope": "account"`
 when its stats are account-global rather than machine-local (Fireworks'
 billing API); those merge by taking the widest value instead of summing, so
 the same account synced from two machines is not counted twice.
+
+Each machine uses its own date for Today. If a sender crosses midnight
+before its next collection, its previous counters stay with their date.
+Once the sender collects a new day, only the token total is available
+for the previous day, not its prompt, session or model breakdown.
 
 One caveat on "all-time": the Codex collector only reads native session files
 touched in the last 30 days, and Fireworks requests the last 30 days from its

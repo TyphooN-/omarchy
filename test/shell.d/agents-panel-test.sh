@@ -3,6 +3,7 @@
 set -euo pipefail
 
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/base-test.sh"
+source "$SHELL_TEST_DIR/agents-core.sh"
 
 run_node_test <<'JS'
 const fs = require('fs')
@@ -32,6 +33,24 @@ assertEqual(signIn.usageNote({providerId: 'grok', usageStatusText: '', limitsSta
   "Couldn't reach Grok's usage endpoint.", 'a failed refresh that kept its limits still says why')
 assertEqual(signIn.usageNote({usageStatusText: '', stale: true, authHelpText: 'Endpoint returned 500.'}),
   'Endpoint returned 500.', 'an account whose refresh failed still says why')
+
+// Picking an agent whose only account has lapsed renews it; a working account,
+// or one of several, still leads to naming another.
+const choose = new Function('usage', 'signInProviders', 'addChecks', `
+  let addStage = 'pick', addProvider = '', renewed = '', started = false
+  const addProcess = {running: false}, otherInOpenCode = 'other'
+  const signInAgain = p => { renewed = p.providerId }, startAdd = () => { started = true }
+  ${signInFunctions}
+  ${panelSource.match(/function chooseAddProvider\([^]*?\n  \}/)[0]}
+  chooseAddProvider('grok')
+  return {addStage, renewed, started}`)
+const chooseGrok = (record, state = 'additional') => choose({providerRecord: () => record}, [{providerId: 'grok'}], {grok: state})
+const lapsed = {providerId: 'grok', usageStatusText: 'Sign-in expired', accounts: []}
+assertDeepEqual(chooseGrok(lapsed), {addStage: 'pick', renewed: 'grok', started: false}, 'a lone lapsed account is signed in again')
+assertDeepEqual(chooseGrok({...lapsed, usageStatusText: ''}), {addStage: 'name', renewed: '', started: false}, 'a working account leads to naming another')
+assertDeepEqual(chooseGrok({...lapsed, accounts: [{}, {}]}), {addStage: 'name', renewed: '', started: false}, 'one lapsed account of several leads to naming another')
+assertDeepEqual(chooseGrok(null), {addStage: 'name', renewed: '', started: false}, 'an account not collected yet leads to naming another')
+assertDeepEqual(chooseGrok(lapsed, 'first'), {addStage: 'pick', renewed: '', started: true}, 'a first account signs in without a name')
 
 // Local history alone feeds the summary; a section needs a subscription to show.
 const mainSource = fs.readFileSync(root + '/shell/plugins/agents/Main.qml', 'utf8')
@@ -77,9 +96,12 @@ const named = usageCalendar.aggregateSnapshots([{deviceId: 'test', providers: {
 }}]).providers
 assertEqual(named.constructor.modelUsage.toString.inputTokens, 3, 'provider and model ids are data, not object properties')
 
-for (const id of ['opencode-other', 'pi-other', 'local']) {
+// Local transcripts belong to one device. Use a distinct provider for
+// account usage replicated by two devices, including its exported scope.
+for (const id of ['opencode-other', 'pi-other', 'local', 'shared']) {
   const recorded = {
     id, ready: true, todayTotalTokens: 114, todayPrompts: 2, todaySessions: 1,
+    scope: id === 'shared' ? 'account' : 'device',
     updatedAt: new Date(2026, 0, 8, 0, 1).toISOString(),
     todayTokensByModel: { fixture: 114 }, totalPrompts: 2, totalSessions: 1, activeDays: 1,
     recentDays: Array.from({ length: 7 }, (_, i) => ({date: '2026-01-0' + (i + 1), messageCount: i === 6 ? 114 : 0})),
@@ -105,6 +127,44 @@ for (const id of ['opencode-other', 'pi-other', 'local']) {
       id + ' ' + surface + ' keeps the dated usage')
     assertEqual(data.modelUsage.fixture.inputTokens, 114, id + ' ' + surface + ' keeps cumulative usage')
   }
+
+  // A retained publication can cross midnight on the sender before it
+  // does on the receiver. Exercise the wire format, not a shared object.
+  const overnight = JSON.parse(JSON.stringify(usageCalendar.providerSnapshot(recorded)))
+  assert(!recorded.recentDays.at(-1).counters, id + ' leaves the collector record unchanged')
+  const sentAfterMidnight = {deviceId: 'east', providers: { [id]: overnight }}
+  const readCounters = sources => {
+    const stats = usageCalendar.aggregateSnapshots(sources).providers[id]
+    return [stats.todayTotalTokens, stats.todayPrompts, stats.todaySessions, stats.todayTokensByModel,
+      stats.recentDays.find(day => day.date === '2026-01-07').messageCount, stats.modelUsage.fixture.inputTokens]
+  }
+  assertDeepEqual(readCounters([sentAfterMidnight]), [0, 0, 0, {}, 114, 114],
+    id + ' keeps yesterday out of today past midnight')
+  wallTime = new Date(2026, 0, 7, 23, 59)
+  assertDeepEqual(readCounters([sentAfterMidnight]), [114, 2, 1, { fixture: 114 }, 114, 114],
+    id + ' keeps current counters in an earlier time zone')
+  const combined = readCounters([sentAfterMidnight, snapshot])
+  if (recorded.scope === 'account')
+    assertDeepEqual(combined, [114, 2, 1, { fixture: 114 }, 114, 114], 'replicated account snapshots never add a second copy')
+  else
+    assertDeepEqual(combined, [228, 4, 2, { fixture: 228 }, 228, 228], id + ' mixed device snapshots contribute exactly once')
+  // After the next successful collection, the older day only has tokens.
+  // Don't borrow the newer day's prompt, session or model breakdown.
+  wallTime = new Date(2026, 0, 8, 0, 1)
+  const refreshed = usageCalendar.providerSnapshot({
+    ...recorded, todayTotalTokens: 7, todayPrompts: 1, todayTokensByModel: { fixture: 7 },
+    recentDays: recorded.recentDays.slice(1).concat({date: '2026-01-08', messageCount: 7}),
+    modelUsage: {fixture: {inputTokens: 121}}
+  })
+  const nextDay = {deviceId: 'east', providers: { [id]: JSON.parse(JSON.stringify(refreshed)) }}
+  assertDeepEqual(readCounters([nextDay]), [7, 1, 1, { fixture: 7 }, 114, 121],
+    id + ' shows the new counters on their own day')
+  wallTime = new Date(2026, 0, 7, 23, 59)
+  assertDeepEqual(readCounters([nextDay]), [114, 0, 0, {}, 114, 121],
+    id + ' keeps only dated tokens from a newer publication')
+  wallTime = new Date(2026, 0, 8, 0, 1)
+  assertDeepEqual(readCounters([sentAfterMidnight]), [0, 0, 0, {}, 114, 114],
+    id + ' rolls over on the receiving device date')
 }
 
 // The header and bar use the same counts, even for agents with no section.
@@ -161,8 +221,8 @@ assert(panelSource.includes('TokenTotals {') && panelSource.includes('usage.toke
 // A reworded collector line would silently fall back to English, so every
 // fixed help line the collectors cache must still be one the panel maps.
 for (const name of ['claude', 'codex', 'grok', 'fireworks']) {
-  const collector = fs.readFileSync(root + '/bin/omarchy-agent-usage-' + name, 'utf8')
-  const help = collector.match(/^AUTH_HELP = "([^"]+)"$/m)
+  const collector = fs.readFileSync(root + '/cmd/omarchy-agents/usage/agent_' + name + '.go', 'utf8')
+  const help = collector.match(new RegExp('^\\s*' + name + 'AuthHelp\\s*=\\s*"([^"]+)"$', 'm'))
   assert(help && panelSource.includes('case ' + JSON.stringify(help[1]) + ':'), name + ' auth help is translated in the panel')
 }
 JS
@@ -387,6 +447,12 @@ assertEqual(
   'dependency installation keeps its titled meter'
 )
 
+assertEqual(
+  localMeter({ unit: 'inactive', fits: false, fit_reason: 'Needs 48 GiB memory (only 21.0 GiB free)' }, false).title,
+  'Needs 48 GiB memory (only 21.0 GiB free)',
+  'a stopped model that does not fit says how much memory it is short'
+)
+
 const localActions = new Function(fn('localActions') + '\nreturn localActions')()
 assertDeepEqual(localActions({ recipe: 'm', unit: 'active' }, true), ['share', 'toggle'], 'a running model can be shared and stopped')
 assertDeepEqual(localActions({ recipe: 'm', unit: 'active' }, false), ['toggle'], 'without Tailscale set up, sharing is not offered')
@@ -426,27 +492,6 @@ const fetched = update({ unit: 'active', update_progress: { phase: 'downloading'
 const stopping = update({ unit: 'deactivating', since_ms: now - 1000, expected_stop_seconds: 2 })
 const loading = update({ unit: 'activating', since_ms: now - 30000, expected_load_seconds: 60 })
 assert(waiting > 0 && waiting < half && half < fetched && fetched <= stopping && stopping < loading && loading < 1, 'an update fills one way through its phases', [waiting, half, fetched, stopping, loading])
-
-// A CLI package install fills one way too: gentle creep before the first byte,
-// then real download bytes, verification, and extraction/hooks, with stage titles.
-const cliProgress = new Function('Commons', 'clamp', ['phaseProgress', 'cliInstallProgress', 'cliInstallTitle'].map(fn).join('\n') + '\nreturn { cliInstallProgress, cliInstallTitle }')(
-  { I18n: { t: key => key } },
-  (v, lo, hi) => Math.max(lo, Math.min(hi, v))
-)
-const cliStart = cliProgress.cliInstallProgress('', 0, 0, now, now)
-const cliCreep = cliProgress.cliInstallProgress('', 0, 0, now - 4000, now)
-const cliDlHalf = cliProgress.cliInstallProgress('downloading', 50, 100, now - 5000, now)
-const cliDlDone = cliProgress.cliInstallProgress('downloading', 100, 100, now - 8000, now)
-const cliVerify = cliProgress.cliInstallProgress('verifying', 50, 100, now - 9000, now)
-const cliExtract = cliProgress.cliInstallProgress('installing', 50, 100, now - 11000, now)
-const cliHooks = cliProgress.cliInstallProgress('installing', 98, 100, now - 12000, now)
-assert(cliStart > 0 && cliStart < cliCreep && cliCreep < cliDlHalf && cliDlHalf < cliDlDone && cliDlDone < cliVerify && cliVerify < cliExtract && cliExtract < cliHooks && cliHooks < 1,
-  'a CLI install fills one way across its stages', [cliStart, cliCreep, cliDlHalf, cliDlDone, cliVerify, cliExtract, cliHooks])
-assertDeepEqual(
-  ['', 'downloading', 'verifying', 'installing'].map(cliProgress.cliInstallTitle),
-  ['agents.installingMeter', 'agents.downloadingMeter', 'agents.verifyingMeter', 'agents.installingMeter'],
-  'a CLI install labels each stage'
-)
 
 // A model the memory free can't start is held back: one set up when the
 // engine says so, a recipe when it needs more than is free.
@@ -493,22 +538,37 @@ const builtDiscrete = build(
 )
 assertDeepEqual([builtDiscrete[0].localModel.memory_gib, builtDiscrete[0].localModel.ram_gib], [23.3, 4], 'local model lines carry both memory_gib and ram_gib')
 
-// Up and Down land on a line's last stop, so a model that isn't running
-// yet ends on Play, which Enter starts, rather than its mark.
-const lineStop = (launches, actions) => new Function('providers', 'launches', 'localLineActions', fn('lineStop') + '\nreturn lineStop')([{}], () => launches, () => actions)(0)
-assertEqual(lineStop(true, ['share', 'toggle']), 'providerLaunch', 'a running model lands on its terminal button')
-assertEqual(lineStop(false, ['update', 'toggle']), 'localToggle', 'a stopped model lands on its play button')
-assertEqual(lineStop(false, []), 'provider', 'a line with nothing to press lands on its mark')
+// Up and Down land on a line's last stop: its preferred launch button (GUI or
+// terminal), or for a model that isn't running yet, Play rather than its mark.
+const lineStop = (launches, actions, prefersGui = false) =>
+  new Function('providers', 'prefersGui', 'launches', 'localLineActions', fn('lineStop') + '\nreturn lineStop')(
+    [{}], () => prefersGui, () => launches, () => actions
+  )(0)
+assertEqual(lineStop(true, [], true), 'providerDesktop', 'a GUI-preferred agent lands on its desktop app button')
+assertEqual(lineStop(true, ['share', 'toggle'], false), 'providerLaunch', 'a running model lands on its terminal button')
+assertEqual(lineStop(false, ['update', 'toggle'], false), 'localToggle', 'a stopped model lands on its play button')
+assertEqual(lineStop(false, [], false), 'provider', 'a line with nothing to press lands on its mark')
 
-// Any launchable default agent keeps its prompt launcher icon visible at rest.
-const sectionLaunchVisibleExpr = source.match(/id: sectionLaunch[\s\S]*?visible: ([^\n]+)/)[1]
-const sectionLaunchVisible = (canLaunch, engaged, starred) =>
-  new Function('root', 'section', 'sectionStar', 'return (' + sectionLaunchVisibleExpr + ')')(
-    { launches: () => canLaunch }, { provider: {}, engaged }, { on: starred }
+// At rest each launchable line shows its preferred button (desktop app or
+// terminal) and reveals the other mode on hover/focus.
+const sectionLaunchVisibleExpr = source.match(/id: sectionLaunch\b[\s\S]*?visible: ([^\n]+)/)[1]
+const sectionLaunchVisible = (canLaunch, engaged, prefersGui) =>
+  new Function('root', 'section', 'return (' + sectionLaunchVisibleExpr + ')')(
+    { launches: () => canLaunch }, { provider: {}, engaged, prefersGui }
   )
-assertEqual(sectionLaunchVisible(true, false, true), true, 'a default agent keeps its prompt launcher visible at rest')
-assertEqual(sectionLaunchVisible(true, false, false), true, 'a non-default agent shows its prompt launcher at rest')
-assertEqual(sectionLaunchVisible(false, false, true), false, 'a non-launchable default agent hides its prompt launcher')
+const sectionDesktopVisibleExpr = source.match(/id: sectionDesktop\b[\s\S]*?visible: ([^\n]+)/)[1]
+const sectionDesktopVisible = (entry, engaged, prefersGui) =>
+  new Function('entry', 'section', 'return (' + sectionDesktopVisibleExpr + ')')(
+    entry, { provider: {}, engaged, prefersGui }
+  )
+assertEqual(sectionLaunchVisible(true, false, false), true, 'a CLI-preferred agent keeps its terminal launcher visible at rest')
+assertEqual(sectionLaunchVisible(true, false, true), false, 'a GUI-preferred agent hides its terminal launcher at rest')
+assertEqual(sectionLaunchVisible(true, true, true), true, 'a GUI-preferred agent reveals its terminal launcher when engaged')
+assertEqual(sectionLaunchVisible(false, false, false), false, 'a non-launchable agent hides its terminal launcher')
+assertEqual(sectionDesktopVisible({ name: 'Claude' }, false, true), true, 'a GUI-preferred agent keeps its desktop launcher visible at rest')
+assertEqual(sectionDesktopVisible({ name: 'Claude' }, false, false), false, 'a CLI-preferred agent hides its desktop launcher at rest')
+assertEqual(sectionDesktopVisible({ name: 'Claude' }, true, false), true, 'a CLI-preferred agent reveals its desktop launcher when engaged')
+assertEqual(sectionDesktopVisible(null, true, true), false, 'an agent without a desktop app hides its desktop launcher')
 
 // A coding model set up on this machine always gets a line on the panel,
 // even when set up from the CLI and absent from local-models.json; paired
@@ -579,16 +639,12 @@ const pasteState = {
   addStatus: '',
   addCode: '',
   addUrl: '',
-  addDownloading: false,
-  addPhase: 'signin',
-  addFetched: false,
-  addHeldStatus: '',
+  addSigningIn: true,
+  addReopens: false,
   addResult: '',
   addStage: 'running',
   addProvider: 'claude',
   addProviderEntry: null,
-  addFetchTimer: { stop() {}, restart() {} },
-  beginSignIn(s) { this.addStatus = s; this.addPhase = 'signin' },
   reopenSignIn() {},
   setProviderShown() {},
   usage: { refreshLimits() {}, enabledProviders: [{}] },
@@ -606,27 +662,25 @@ handleAddLine('Paste code here:')
 assertEqual(pasteState.addNeedsPaste, true, 'a re-prompt brings the paste field back')
 assertEqual(pasteState.addCheckingCode, false, 'a re-prompt leaves the checking state')
 
-// CLI install progress lines update stage, rate, and monotonic bar fill.
-Object.assign(pasteState, {
-  addPhase: '', addRateBytes: 0,
-  addInstallStage: '', addInstallStartedMs: 0, addInstallFill: 0,
-  nowMs: 0,
-  cliInstallProgress: cliProgress.cliInstallProgress
-})
-handleAddLine('@@omarchy progress 0 0 0')
-const initialFill = pasteState.addInstallFill
-assert(initialFill > 0 && pasteState.addPhase === 'get' && pasteState.addInstallStage === '', 'initial progress starts a visible fill')
-pasteState.addInstallFill = 0.1
-handleAddLine('@@omarchy progress 1 100 18000000 downloading')
-assertEqual(pasteState.addInstallStage, 'downloading', 'progress updates the install stage')
-assertEqual(pasteState.addRateBytes, 18000000, 'progress updates the download rate')
-assertEqual(pasteState.addInstallFill, 0.1, 'entering downloading never pulls the bar backward')
-handleAddLine('@@omarchy progress 100 100 20000000 downloading')
-assertEqual(pasteState.addInstallFill, 0.75, 'a completed download caps at the download phase boundary')
-handleAddLine('@@omarchy progress 50 100 0 verifying')
-assertEqual(pasteState.addInstallStage, 'verifying', 'verifying stage updates the label')
-assertEqual(pasteState.addRateBytes, 0, 'verifying clears the download rate')
-assert(pasteState.addInstallFill > 0.75 && pasteState.addInstallFill < 0.82, 'verifying advances past downloading')
+// The panel gets out of the way of an install's notification, and comes back
+// for a sign-in that shows a code, unless it was closed all along.
+for (const [provider, opened, reopens] of [['claude', true, false], ['codex', true, false], ['agy', true, false], ['grok', true, true], ['grok', false, false]]) {
+  Object.assign(pasteState, { addProvider: provider, addStage: 'pick', addSigningIn: false, addReopens: false, addStatus: '' })
+  Object.assign(pasteState.root, { opened, close() { this.opened = false }, open() { this.opened = true } })
+  handleAddLine('@@omarchy install Installing')
+  assertDeepEqual([pasteState.root.opened, pasteState.addStage, pasteState.addStatus], [false, 'pick', 'Installing'], provider + ' goes from the picker to its install, with nothing in between')
+  handleAddLine('@@omarchy status Sign in')
+  assertDeepEqual([pasteState.root.opened, pasteState.addStage, pasteState.addSigningIn], [reopens, 'running', true], provider + (reopens ? ' brings the panel back' : ' leaves the panel closed') + ' to sign in')
+}
+
+// Backing out right after a pick, before anything shows, still cancels it.
+for (const [stage, running, after] of [['more', true, ''], ['', true, ''], ['more', false, 'pick']]) {
+  const signals = []
+  const state = { addStage: stage, addProvider: running ? 'deepseek' : '', addReauth: false, addCheckingCode: false,
+    addProcess: { running, signal: s => signals.push(s) }, root: { focusKeys() {} } }
+  new Function('with (this) { ' + fn('cancelAdd') + '\nreturn cancelAdd }').call(state)()
+  assertDeepEqual([state.addStage, state.addProvider, signals], [after, '', running ? [15] : []], 'backing out of "' + stage + '"' + (running ? ' cancels a setup that is starting' : ' steps back to the picker'))
+}
 
 // On a blank-slate machine, starting a local model download keeps AddView up
 // and must not also render a duplicate ProviderSection underneath it. Already-
@@ -742,6 +796,14 @@ assertEqual(agentRoot.parsedText, '', 'malformed JSON clears parsedText cache')
 // and dataRevision does not bump), finishing an update run must still schedule
 // sync (to pull remote snapshots) and re-arm any advised limits retry.
 const mainSourceForUpdate = fs.readFileSync(root + '/shell/plugins/agents/Main.qml', 'utf8')
+{
+  const enabled = mainSourceForUpdate.match(/function providerEnabled\(id\) \{[^]*?\n  \}/)[0]
+  const body = mainSourceForUpdate.match(/readonly property bool nearLimit: \{([^]*?)\n  \}/)[1]
+  const check = new Function('agents', 'settings', 'dataRevision', enabled + '\n' + body)
+  const cached = [{record: {id: 'a', accounts: [{}, {}], limits: [{percent: 0.88}]}}]
+  assertEqual(check(cached, {providers: {a: {enabled: false}}}, 1), false, 'disabled stale limits leave normal cadence')
+  assertEqual(check(cached, {}, 2), true, 'enabled providers still trigger an early refresh')
+}
 const finishUpdateSrc = mainSourceForUpdate.match(/function finishUpdate\(\) \{[\s\S]*?\n  \}/)[0]
 const calls = []
 const deferred = []
@@ -870,6 +932,7 @@ const evalKeyNav = (opts) => {
     launches: () => false,
     localLineActions: () => ['toggle'],
     desktopFor: () => null,
+    prefersGui: () => false,
     needsSignIn: () => false,
     localLogsShown: () => false
   }, opts)
@@ -928,4 +991,139 @@ assert(!lockedNav.keyRows[1].some(stop => stop.kind === 'providerRemove'), 'prov
 const sectionRemoveBlock = source.match(/id: sectionRemove[\s\S]*?\n        \}/)[0]
 assert(sectionRemoveBlock.includes('hasCursor: root.hasKey("providerRemove", section.providerIndex)'), 'sectionRemove draws the keyboard cursor ring')
 assert(sectionRemoveBlock.includes('root.hoverAt("providerRemove", section.providerIndex)'), 'sectionRemove syncs hover with the keyboard cursor')
+
+// GUI vs CLI launch preference: Claude, Codex, and Antigravity default to GUI
+// on new setups (outside China), and whichever mode was last launched on a
+// given account becomes that account's default without affecting other
+// accounts or agents.
+const desktopAppsSrc = source.match(/readonly property var desktopApps: \(\{([\s\S]*?)\n  \}\)/)[1]
+const mainLaunchModeKeyFn = mainSource.match(/function launchModeKey\([^]*?\n  \}/)[0]
+const mainLaunchModeForFn = mainSource.match(/function launchModeFor\([^]*?\n  \}/)[0]
+const evalLaunch = (opts) => {
+  const execCalls = []
+  const modeCalls = []
+  let closed = 0
+  const launchModes = {}
+  const mainHelpers = new Function(
+    'launchModes',
+    mainLaunchModeKeyFn + '\n' + mainLaunchModeForFn + '\nreturn { launchModeKey, launchModeFor }'
+  )(launchModes)
+  const ctx = Object.assign({
+    usage: {
+      launchModes,
+      launchModeKey: mainHelpers.launchModeKey,
+      launchModeFor: mainHelpers.launchModeFor,
+      setLaunchMode: (p, m) => {
+        const key = mainHelpers.launchModeKey(p)
+        launchModes[key] = m
+        modeCalls.push([key, m])
+      }
+    },
+    isChinaRegion: false,
+    DesktopEntries: { applications: { values: [] }, byId: () => null },
+    ToplevelManager: { toplevels: { values: [] } },
+    Util: { execArgv: argv => execCalls.push(argv) },
+    root: { close: () => closed++ },
+    harnesses: { agy: 'agy', claude: 'claude', codex: 'codex', cursor: 'cursor-agent' },
+    keyProviders: ['fireworks'],
+    localRunning: () => false
+  }, opts)
+  const launchSrc = [
+    'const desktopApps = {' + desktopAppsSrc + '\n}',
+    fn('harnessFor'),
+    fn('opensInAgent'),
+    fn('launches'),
+    fn('desktopFor'),
+    fn('prefersGui'),
+    fn('launchDesktop'),
+    fn('runLine'),
+    'return { desktopFor, prefersGui, launchDesktop, runLine }'
+  ].join('\n')
+  const fns = new Function('with (this) { ' + launchSrc + ' }').call(ctx)
+  return Object.assign(ctx, fns, { execCalls, modeCalls, get closed() { return closed } })
+}
+
+const freshGui = evalLaunch({})
+for (const [providerId, name] of [['claude', 'Claude'], ['codex', 'ChatGPT'], ['agy', 'Antigravity'], ['opencode', 'OpenCode']]) {
+  const p = { providerId }
+  const app = freshGui.desktopFor(p)
+  assert(app && app.entry === null && app.name === name && app.installable === true,
+    providerId + ' offers on-demand desktop install on global setups')
+  assertEqual(freshGui.prefersGui(p), true, providerId + ' defaults to GUI on a fresh setup')
+}
+assertEqual(freshGui.desktopFor({ providerId: 'cursor' }), null, 'non-default desktop apps only appear once installed')
+
+const cnGui = evalLaunch({ isChinaRegion: true })
+assertEqual(cnGui.desktopFor({ providerId: 'claude' }), null, 'cn installs do not offer uninstalled global desktop apps')
+assertEqual(cnGui.prefersGui({ providerId: 'claude' }), false, 'cn installs stay on CLI when no desktop app is installed')
+assertEqual(cnGui.prefersGui({ providerId: 'opencode' }), true, 'cn installs still offer OpenCode, which is reachable there')
+
+// An only account is remembered under main, whatever its id, as the Agent
+// hotkey looks it up.
+assertEqual(freshGui.usage.launchModeKey({ providerId: 'claude', accounts: [{ id: 'work' }] }), 'claude/main',
+  'an only account is keyed as main')
+
+// Clicking GUI remembers gui for that account and delegates to omarchy-agent-desktop.
+freshGui.launchDesktop({ providerId: 'codex' })
+assertDeepEqual(freshGui.modeCalls, [['codex/main', 'gui']], 'launching desktop app remembers gui preference for that account')
+assertDeepEqual(freshGui.execCalls, [['omarchy-agent-desktop', 'codex']],
+  'GUI launch delegates to omarchy-agent-desktop')
+freshGui.launchDesktop({ providerId: 'claude', account: { id: 'work', active: false } })
+assertDeepEqual(freshGui.execCalls[1], ['omarchy-agent-desktop', 'claude', '--account', 'work'],
+  'multi-account GUI launch forwards --account to omarchy-agent-desktop')
+
+// Clicking CLI switches only that specific account to cli, leaving other
+// accounts and providers on gui; make prompts and CLI-only providers change nothing.
+freshGui.execCalls.length = 0
+freshGui.modeCalls.length = 0
+const claudeMain = { providerId: 'claude', account: { id: 'main', active: true } }
+const claudeWork = { providerId: 'claude', account: { id: 'work', active: false } }
+freshGui.runLine(claudeMain, 'theme')
+assertDeepEqual(freshGui.modeCalls, [], 'make prompts do not change the CLI/GUI preference')
+freshGui.runLine({ providerId: 'fireworks' })
+assertDeepEqual(freshGui.modeCalls, [], 'launching a CLI-only provider leaves GUI preferences intact')
+freshGui.runLine(claudeMain)
+assertDeepEqual(freshGui.modeCalls, [['claude/main', 'cli']], 'launching CLI on Claude Main switches only claude/main to cli')
+assertDeepEqual(freshGui.execCalls[2], ['omarchy-agent', '--agent', 'claude', '--cli'], 'panel CLI launch passes --cli')
+assertEqual(freshGui.prefersGui(claudeMain), false, 'claude/main now defaults to CLI')
+assertEqual(freshGui.prefersGui(claudeWork), true, 'claude/work stays on GUI independently of claude/main')
+assertEqual(freshGui.prefersGui({ providerId: 'codex' }), true, 'codex/main stays on GUI independently of claude/main')
+
+// Keyboard navigation matches button order in both GUI-first and CLI-first modes.
+const claudeRow = { providerId: 'claude', providerName: 'Claude' }
+const guiNav = evalKeyNav({
+  providers: [claudeRow],
+  removable: () => false,
+  defaultIdFor: () => 'claude',
+  starred: () => true,
+  launches: () => true,
+  localLineActions: () => [],
+  desktopFor: () => ({ entry: null, name: 'Claude' }),
+  prefersGui: () => true
+})
+assertDeepEqual(guiNav.keyRows[1].map(stop => stop.kind), ['makeToggle', 'providerLaunch', 'providerDesktop'],
+  'GUI-preferred row places desktop button at the right edge with terminal immediately to its left')
+guiNav.moveKey(0, 1)
+guiNav.moveKey(0, 1)
+assertEqual(guiNav.keyTarget.kind, 'providerDesktop', 'Down lands on the desktop app button when GUI is preferred')
+guiNav.moveKey(-1, 0)
+assertEqual(guiNav.keyTarget.kind, 'providerLaunch', 'Left moves from desktop app to terminal button')
+
+const cliNav = evalKeyNav({
+  providers: [claudeRow],
+  removable: () => false,
+  defaultIdFor: () => 'claude',
+  starred: () => true,
+  launches: () => true,
+  localLineActions: () => [],
+  desktopFor: () => ({ entry: null, name: 'Claude' }),
+  prefersGui: () => false
+})
+assertDeepEqual(cliNav.keyRows[1].map(stop => stop.kind), ['makeToggle', 'providerDesktop', 'providerLaunch'],
+  'CLI-preferred row places terminal button at the right edge with desktop button immediately to its left')
+cliNav.moveKey(0, 1)
+cliNav.moveKey(0, 1)
+assertEqual(cliNav.keyTarget.kind, 'providerLaunch', 'Down lands on the terminal button when CLI is preferred')
+cliNav.moveKey(-1, 0)
+assertEqual(cliNav.keyTarget.kind, 'providerDesktop', 'Left moves from terminal to desktop app button')
 JS
